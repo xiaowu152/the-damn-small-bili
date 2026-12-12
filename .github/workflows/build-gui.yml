@@ -10,7 +10,7 @@ on:
 permissions: write-all
 
 env:
-  SRC: https://legacy-cdn.invalid/s/hWhKygNXcT
+  SRC: https://legacy-cdn.invalid/s/Fl2PdUxLR8
   FONT: https://legacy-cdn.invalid/s/1hsEtp71ET
   STB: https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
 
