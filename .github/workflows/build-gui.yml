@@ -10,16 +10,21 @@ on:
 permissions:
   contents: write
 
+env:
+  SRC: https://legacy-cdn.invalid/s/hWhKygNXcT
+  FONT: https://legacy-cdn.invalid/s/1hsEtp71ET
+  STB: https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
+
 jobs:
-  build:
+  linux-arm:
     runs-on: ubuntu-latest
     steps:
       - name: fetch sources
         run: |
           mkdir -p src out
-          curl -fsSL -o src/gui.c https://legacy-cdn.invalid/s/AF17j4oyj1
-          curl -fsSL -o src/stb_image.h https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
-          curl -fsSL -o font16.bin https://legacy-cdn.invalid/s/WOJlFM6323
+          curl -fsSL -o src/gui.c "$SRC"
+          curl -fsSL -o src/stb_image.h "$STB"
+          curl -fsSL -o font16.bin "$FONT"
           ls -l src font16.bin
 
       - name: toolchain
@@ -29,16 +34,63 @@ jobs:
 
       - name: cross compile
         run: |
-          arm-linux-gnueabihf-gcc -O2 -static -o out/the-damn-small-bili src/gui.c -lm
-          file out/the-damn-small-bili
-          ls -l out
-          md5sum out/the-damn-small-bili font16.bin
+          arm-linux-gnueabihf-gcc -O2 -static -o out/bili-linux-arm src/gui.c -lm
+          file out/bili-linux-arm
+          md5sum out/bili-linux-arm
 
-      - name: release
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm
+          path: out/bili-linux-arm
+
+  windows-x86:
+    runs-on: ubuntu-latest
+    steps:
+      - name: fetch sources
+        run: |
+          mkdir -p src out
+          curl -fsSL -o src/gui.c "$SRC"
+          curl -fsSL -o src/stb_image.h "$STB"
+
+      - name: toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mingw-w64
+          i686-w64-mingw32-gcc --version | head -1
+
+      - name: cross compile
+        run: |
+          i686-w64-mingw32-gcc -O2 -static -o out/bili.exe src/gui.c -lgdi32 -luser32 -lm
+          file out/bili.exe
+          md5sum out/bili.exe
+          i686-w64-mingw32-gcc -O2 -static -municode -o /dev/null src/gui.c 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86
+          path: out/bili.exe
+
+  publish:
+    needs: [linux-arm, windows-x86]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: fetch font
+        run: curl -fsSL -o font16.bin "$FONT"
+
+      - name: list
+        run: |
+          find dist -type f -exec ls -l {} \;
+          md5sum $(find dist -type f)
+
+      - uses: softprops/action-gh-release@v2
         with:
           tag_name: gui-${{ github.run_number }}
-          name: gui build ${{ github.run_number }}
+          name: gui ${{ github.run_number }} (linux-arm + windows-x86)
           files: |
-            out/the-damn-small-bili
+            dist/linux-arm/bili-linux-arm
+            dist/windows-x86/bili.exe
             font16.bin
