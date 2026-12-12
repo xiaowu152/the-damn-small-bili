@@ -1,0 +1,100 @@
+src/gui.c: In function ‘g_wndproc’:
+src/gui.c:182:58: warning: implicit declaration of function ‘GET_Y_LPARAM’; did you mean ‘GET_SC_WPARAM’? [-Wimplicit-function-declaration]
+  182 |         case WM_LBUTTONDOWN: g_down = 1; g_starty = (int)GET_Y_LPARAM(lp); SetCapture(h); return 0;
+      |                                                          ^~~~~~~~~~~~
+      |                                                          GET_SC_WPARAM
+src/gui.c:184:30: warning: implicit declaration of function ‘GET_X_LPARAM’; did you mean ‘GET_SC_WPARAM’? [-Wimplicit-function-declaration]
+  184 |                 int x = (int)GET_X_LPARAM(lp), y = (int)GET_Y_LPARAM(lp);
+      |                              ^~~~~~~~~~~~
+      |                              GET_SC_WPARAM
+src/gui.c: In function ‘in_try’:
+src/gui.c:712:61: error: storage size of ‘ai’ isn’t known
+  712 |         unsigned long bits[8] = { 0 }; struct input_absinfo ai;
+      |                                                             ^~
+src/gui.c:713:13: warning: implicit declaration of function ‘ioctl’ [-Wimplicit-function-declaration]
+  713 |         if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(bits)), bits) < 0) return -1;
+      |             ^~~~~
+src/gui.c:713:23: warning: implicit declaration of function ‘EVIOCGBIT’ [-Wimplicit-function-declaration]
+  713 |         if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(bits)), bits) < 0) return -1;
+      |                       ^~~~~~~~~
+src/gui.c:713:33: error: ‘EV_ABS’ undeclared (first use in this function); did you mean ‘EV_CTS’?
+  713 |         if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(bits)), bits) < 0) return -1;
+      |                                 ^~~~~~
+      |                                 EV_CTS
+src/gui.c:713:33: note: each undeclared identifier is reported only once for each function it appears in
+src/gui.c:715:17: error: ‘ABS_MT_POSITION_X’ undeclared (first use in this function)
+  715 |         if (BIT(ABS_MT_POSITION_X) || BIT(ABS_X)) {
+      |                 ^~~~~~~~~~~~~~~~~
+src/gui.c:714:23: note: in definition of macro ‘BIT’
+  714 | #define BIT(x) (bits[(x) / (8 * sizeof(long))] & (1UL << ((x) % (8 * sizeof(long)))))
+      |                       ^
+src/gui.c:715:43: error: ‘ABS_X’ undeclared (first use in this function)
+  715 |         if (BIT(ABS_MT_POSITION_X) || BIT(ABS_X)) {
+      |                                           ^~~~~
+src/gui.c:714:23: note: in definition of macro ‘BIT’
+  714 | #define BIT(x) (bits[(x) / (8 * sizeof(long))] & (1UL << ((x) % (8 * sizeof(long)))))
+      |                       ^
+src/gui.c:716:27: warning: implicit declaration of function ‘EVIOCGABS’ [-Wimplicit-function-declaration]
+  716 |                 ioctl(fd, EVIOCGABS(ABS_X), &ai); ax_min = ai.minimum ? ai.minimum : 0; ax_max = ai.maximum ? ai.maximum : 1;
+      |                           ^~~~~~~~~
+src/gui.c:717:37: error: ‘ABS_Y’ undeclared (first use in this function)
+  717 |                 ioctl(fd, EVIOCGABS(ABS_Y), &ai); ay_min = ai.minimum ? ai.minimum : 0; ay_max = ai.maximum ? ai.maximum : 1;
+      |                                     ^~~~~
+src/gui.c: In function ‘in_open’:
+src/gui.c:727:90: warning: implicit declaration of function ‘open’; did you mean ‘fopen’? [-Wimplicit-function-declaration]
+  727 |         for (i = 0; i < 32; i++) { snprintf(p, sizeof(p), "/dev/input/event%d", i); fd = open(p, O_RDONLY | O_NONBLOCK); if (fd < 0) continue; if (in_try(fd) == 0) { fprintf(stderr, "touch %s %d-%d/%d-%d\n", p, ax_min, ax_max, ay_min, ay_max); return fd; } close(fd); }
+      |                                                                                          ^~~~
+      |                                                                                          fopen
+src/gui.c:727:98: error: ‘O_RDONLY’ undeclared (first use in this function); did you mean ‘OFN_READONLY’?
+  727 |         for (i = 0; i < 32; i++) { snprintf(p, sizeof(p), "/dev/input/event%d", i); fd = open(p, O_RDONLY | O_NONBLOCK); if (fd < 0) continue; if (in_try(fd) == 0) { fprintf(stderr, "touch %s %d-%d/%d-%d\n", p, ax_min, ax_max, ay_min, ay_max); return fd; } close(fd); }
+      |                                                                                                  ^~~~~~~~
+      |                                                                                                  OFN_READONLY
+src/gui.c:727:109: error: ‘O_NONBLOCK’ undeclared (first use in this function)
+  727 |         for (i = 0; i < 32; i++) { snprintf(p, sizeof(p), "/dev/input/event%d", i); fd = open(p, O_RDONLY | O_NONBLOCK); if (fd < 0) continue; if (in_try(fd) == 0) { fprintf(stderr, "touch %s %d-%d/%d-%d\n", p, ax_min, ax_max, ay_min, ay_max); return fd; } close(fd); }
+      |                                                                                                             ^~~~~~~~~~
+src/gui.c:727:258: warning: implicit declaration of function ‘close’; did you mean ‘fclose’? [-Wimplicit-function-declaration]
+  727 |         for (i = 0; i < 32; i++) { snprintf(p, sizeof(p), "/dev/input/event%d", i); fd = open(p, O_RDONLY | O_NONBLOCK); if (fd < 0) continue; if (in_try(fd) == 0) { fprintf(stderr, "touch %s %d-%d/%d-%d\n", p, ax_min, ax_max, ay_min, ay_max); return fd; } close(fd); }
+      |                                                                                                                                                                                                                                                                  ^~~~~
+      |                                                                                                                                                                                                                                                                  fclose
+src/gui.c: In function ‘handle_touch’:
+src/gui.c:963:28: error: array type has incomplete element type ‘struct input_event’
+  963 |         struct input_event ev[32]; int n, i, up = 0, down = 0;
+      |                            ^~
+src/gui.c:965:21: warning: implicit declaration of function ‘read’; did you mean ‘fread’? [-Wimplicit-function-declaration]
+  965 |                 n = read(in_fd, ev, sizeof(ev)); if (n <= 0) break;
+      |                     ^~~~
+      |                     fread
+src/gui.c:966:34: error: invalid application of ‘sizeof’ to incomplete type ‘struct input_event’
+  966 |                 n /= (int)sizeof(struct input_event);
+      |                                  ^~~~~~
+src/gui.c:968:43: error: ‘EV_ABS’ undeclared (first use in this function); did you mean ‘EV_CTS’?
+  968 |                         if (ev[i].type == EV_ABS) {
+      |                                           ^~~~~~
+      |                                           EV_CTS
+src/gui.c:969:51: error: ‘ABS_X’ undeclared (first use in this function)
+  969 |                                 if (ev[i].code == ABS_X || ev[i].code == ABS_MT_POSITION_X) rx = ev[i].value;
+      |                                                   ^~~~~
+src/gui.c:969:74: error: ‘ABS_MT_POSITION_X’ undeclared (first use in this function)
+  969 |                                 if (ev[i].code == ABS_X || ev[i].code == ABS_MT_POSITION_X) rx = ev[i].value;
+      |                                                                          ^~~~~~~~~~~~~~~~~
+src/gui.c:970:56: error: ‘ABS_Y’ undeclared (first use in this function)
+  970 |                                 else if (ev[i].code == ABS_Y || ev[i].code == ABS_MT_POSITION_Y) ry_ = ev[i].value;
+      |                                                        ^~~~~
+src/gui.c:970:79: error: ‘ABS_MT_POSITION_Y’ undeclared (first use in this function)
+  970 |                                 else if (ev[i].code == ABS_Y || ev[i].code == ABS_MT_POSITION_Y) ry_ = ev[i].value;
+      |                                                                               ^~~~~~~~~~~~~~~~~
+src/gui.c:971:56: error: ‘ABS_MT_TRACKING_ID’ undeclared (first use in this function)
+  971 |                                 else if (ev[i].code == ABS_MT_TRACKING_ID) { if (ev[i].value >= 0) down = 1; else up = 1; }
+      |                                                        ^~~~~~~~~~~~~~~~~~
+src/gui.c:972:50: error: ‘EV_KEY’ undeclared (first use in this function); did you mean ‘C_KEY’?
+  972 |                         } else if (ev[i].type == EV_KEY && (ev[i].code == BTN_TOUCH || ev[i].code == BTN_MOUSE)) {
+      |                                                  ^~~~~~
+      |                                                  C_KEY
+src/gui.c:972:75: error: ‘BTN_TOUCH’ undeclared (first use in this function); did you mean ‘PT_TOUCH’?
+  972 |                         } else if (ev[i].type == EV_KEY && (ev[i].code == BTN_TOUCH || ev[i].code == BTN_MOUSE)) {
+      |                                                                           ^~~~~~~~~
+      |                                                                           PT_TOUCH
+src/gui.c:972:102: error: ‘BTN_MOUSE’ undeclared (first use in this function); did you mean ‘PT_MOUSE’?
+  972 |                         } else if (ev[i].type == EV_KEY && (ev[i].code == BTN_TOUCH || ev[i].code == BTN_MOUSE)) {
+      |                                                                                                      ^~~~~~~~~
+      |                                                                                                      PT_MOUSE
