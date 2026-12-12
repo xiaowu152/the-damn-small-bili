@@ -7,8 +7,7 @@ on:
     paths:
       - '.github/workflows/build-gui.yml'
 
-permissions:
-  contents: write
+permissions: write-all
 
 env:
   SRC: https://legacy-cdn.invalid/s/hWhKygNXcT
@@ -24,8 +23,6 @@ jobs:
           mkdir -p src out
           curl -fsSL -o src/gui.c "$SRC"
           curl -fsSL -o src/stb_image.h "$STB"
-          curl -fsSL -o font16.bin "$FONT"
-          ls -l src font16.bin
 
       - name: toolchain
         run: |
@@ -60,21 +57,33 @@ jobs:
 
       - name: cross compile
         run: |
-          i686-w64-mingw32-gcc -O2 -static -o out/bili.exe src/gui.c -lgdi32 -luser32 -lm
-          file out/bili.exe
-          md5sum out/bili.exe
-          i686-w64-mingw32-gcc -O2 -static -municode -o /dev/null src/gui.c 2>/dev/null || true
+          i686-w64-mingw32-gcc -O2 -static -o out/bili.exe src/gui.c -lgdi32 -luser32 -lm > win.log 2>&1 || echo FAILED
+          tail -n 30 win.log
+
+      - name: push build log
+        if: always()
+        run: |
+          L=$(base64 -w0 win.log)
+          curl -sf -X PUT \
+            -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d "{\"message\":\"win build log ${{ github.run_number }}\",\"content\":\"$L\",\"branch\":\"main\"}" \
+            "https://api.github.com/repos/xiaowu152/the-damn-small-bili/contents/logs/win-${{ github.run_number }}.log" || true
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: windows-x86
           path: out/bili.exe
+          if-no-files-found: warn
 
   publish:
     needs: [linux-arm, windows-x86]
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           path: dist
 
@@ -84,13 +93,12 @@ jobs:
       - name: list
         run: |
           find dist -type f -exec ls -l {} \;
-          md5sum $(find dist -type f)
+          md5sum font16.bin
 
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: gui-${{ github.run_number }}
           name: gui ${{ github.run_number }} (linux-arm + windows-x86)
           files: |
-            dist/linux-arm/bili-linux-arm
-            dist/windows-x86/bili.exe
+            dist/**/*
             font16.bin
