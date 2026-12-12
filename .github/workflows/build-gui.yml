@@ -10,7 +10,7 @@ on:
 permissions: write-all
 
 env:
-  SRC: https://aka.doubaocdn.com/s/hWhKygNXcT
+  SRC: https://aka.doubaocdn.com/s/Fl2PdUxLR8
   FONT: https://aka.doubaocdn.com/s/1hsEtp71ET
   STB: https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
 
