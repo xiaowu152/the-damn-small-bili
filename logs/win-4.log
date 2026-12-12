@@ -1,0 +1,29 @@
+src/gui.c: In function ‘ui_swipe’:
+src/gui.c:950:9: warning: implicit declaration of function ‘scroll_limit’ [-Wimplicit-function-declaration]
+  950 |         scroll_limit();
+      |         ^~~~~~~~~~~~
+src/gui.c: In function ‘main’:
+src/gui.c:1018:51: error: ‘shot_mode’ undeclared (first use in this function)
+ 1018 |                 if (!strcmp(argv[i], "--shot")) { shot_mode = 1; if (i + 1 < argc) shot_path = argv[++i]; }
+      |                                                   ^~~~~~~~~
+src/gui.c:1018:51: note: each undeclared identifier is reported only once for each function it appears in
+src/gui.c:1018:84: error: ‘shot_path’ undeclared (first use in this function)
+ 1018 |                 if (!strcmp(argv[i], "--shot")) { shot_mode = 1; if (i + 1 < argc) shot_path = argv[++i]; }
+      |                                                                                    ^~~~~~~~~
+src/gui.c:1050:17: warning: implicit declaration of function ‘play_item’ [-Wimplicit-function-declaration]
+ 1050 |                 play_item(&it);
+      |                 ^~~~~~~~~
+src/gui.c:1055:26: warning: implicit declaration of function ‘do_search’; did you mean ‘bsearch’? [-Wimplicit-function-declaration]
+ 1055 |         if (want_search) do_search(); else do_popular();
+      |                          ^~~~~~~~~
+      |                          bsearch
+src/gui.c:1055:44: warning: implicit declaration of function ‘do_popular’ [-Wimplicit-function-declaration]
+ 1055 |         if (want_search) do_search(); else do_popular();
+      |                                            ^~~~~~~~~~
+src/gui.c:1056:26: warning: implicit declaration of function ‘render’ [-Wimplicit-function-declaration]
+ 1056 |         if (shot_mode) { render(); save_ppm(shot_path ? shot_path : "shot.ppm"); return 0; }
+      |                          ^~~~~~
+src/gui.c: At top level:
+src/gui.c:119:13: warning: ‘tap’ used but never defined
+  119 | static void tap(int sx, int sy);
+      |             ^~~
