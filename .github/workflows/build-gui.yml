@@ -10,36 +10,11 @@ on:
 permissions: write-all
 
 env:
-  SRC: https://legacy-cdn.invalid/s/Fl2PdUxLR8
+  SRC: https://legacy-cdn.invalid/s/JEZmzVymXL
   FONT: https://legacy-cdn.invalid/s/1hsEtp71ET
   STB: https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
 
 jobs:
-  linux-arm:
-    runs-on: ubuntu-latest
-    steps:
-      - name: fetch sources
-        run: |
-          mkdir -p src out
-          curl -fsSL -o src/gui.c "$SRC"
-          curl -fsSL -o src/stb_image.h "$STB"
-
-      - name: toolchain
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-arm-linux-gnueabihf
-
-      - name: cross compile
-        run: |
-          arm-linux-gnueabihf-gcc -O2 -static -o out/bili-linux-arm src/gui.c -lm
-          file out/bili-linux-arm
-          md5sum out/bili-linux-arm
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-arm
-          path: out/bili-linux-arm
-
   windows-x86:
     runs-on: ubuntu-latest
     steps:
@@ -58,7 +33,7 @@ jobs:
       - name: cross compile
         run: |
           i686-w64-mingw32-gcc -O2 -static -o out/bili.exe src/gui.c -lgdi32 -luser32 -lm > win.log 2>&1 || echo FAILED
-          tail -n 30 win.log
+          tail -n 40 win.log
 
       - name: push build log
         if: always()
@@ -76,29 +51,3 @@ jobs:
           name: windows-x86
           path: out/bili.exe
           if-no-files-found: warn
-
-  publish:
-    needs: [linux-arm, windows-x86]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          path: dist
-
-      - name: fetch font
-        run: curl -fsSL -o font16.bin "$FONT"
-
-      - name: list
-        run: |
-          find dist -type f -exec ls -l {} \;
-          md5sum font16.bin
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: gui-${{ github.run_number }}
-          name: gui ${{ github.run_number }} (linux-arm + windows-x86)
-          files: |
-            dist/**/*
-            font16.bin
