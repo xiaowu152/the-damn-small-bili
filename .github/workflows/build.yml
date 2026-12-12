@@ -1,0 +1,49 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: fetch source
+        run: |
+          curl -fsSL -o the-damn-small-bili.c \
+            "https://raw.githubusercontent.com/xiaowu152/the-damn-small-bill/main/the-damn-small-bili.c"
+          wc -l the-damn-small-bili.c
+          md5sum the-damn-small-bili.c
+
+      - name: vendor source into repo
+        run: |
+          git config user.name ci
+          git config user.email ci@local
+          git add -f the-damn-small-bili.c
+          git commit -m "vendor source [skip ci]" || echo "nothing to commit"
+          git push || echo "push failed"
+
+      - name: build armhf static
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-arm-linux-gnueabihf
+          arm-linux-gnueabihf-gcc -O2 -static -o the-damn-small-bili the-damn-small-bili.c
+          file the-damn-small-bili
+          md5sum the-damn-small-bili
+          ls -la the-damn-small-bili
+
+      - name: publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: build ${{ github.run_number }}
+          files: the-damn-small-bili
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
