@@ -1,0 +1,44 @@
+name: build-gui
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-gui.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: fetch sources
+        run: |
+          mkdir -p src out
+          curl -fsSL -o src/gui.c https://aka.doubaocdn.com/s/AF17j4oyj1
+          curl -fsSL -o src/stb_image.h https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
+          curl -fsSL -o font16.bin https://aka.doubaocdn.com/s/WOJlFM6323
+          ls -l src font16.bin
+
+      - name: toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-arm-linux-gnueabihf
+
+      - name: cross compile
+        run: |
+          arm-linux-gnueabihf-gcc -O2 -static -o out/the-damn-small-bili src/gui.c -lm
+          file out/the-damn-small-bili
+          ls -l out
+          md5sum out/the-damn-small-bili font16.bin
+
+      - name: release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: gui-${{ github.run_number }}
+          name: gui build ${{ github.run_number }}
+          files: |
+            out/the-damn-small-bili
+            font16.bin
