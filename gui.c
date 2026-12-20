@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-42"
-#define APP_VER_W L"gui-42"
+#define APP_VER "gui-43"
+#define APP_VER_W L"gui-43"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -241,7 +241,7 @@ static int g_upd_back;
 static void set_surface(unsigned char *mem, int w, int h)
 { FB = mem; FBW = w; FBH = h; FBPP = 32; FBLN = w * 4; }
 
-enum { ST_LIST, ST_KBD, ST_LOADING, ST_PLAY, ST_LOGIN, ST_VERIFY, ST_DETAIL, ST_COMMENTS, ST_CACHE, ST_HISTORY, ST_PAGES, ST_FOLLOW, ST_DYNAMIC, ST_MSG, ST_MINE, ST_FAV, ST_USER, ST_WATCH, ST_UPDATE, ST_DL, ST_REGION, ST_PGC_HOME, ST_PGC_DETAIL };
+enum { ST_LIST, ST_KBD, ST_LOADING, ST_PLAY, ST_LOGIN, ST_VERIFY, ST_DETAIL, ST_COMMENTS, ST_CACHE, ST_HISTORY, ST_PAGES, ST_FOLLOW, ST_DYNAMIC, ST_MSG, ST_MINE, ST_FAV, ST_USER, ST_WATCH, ST_UPDATE, ST_DL, ST_REGION, ST_PGC_HOME, ST_PGC_DETAIL, ST_ART_LIST, ST_ART_VIEW, ST_DYN_DETAIL, ST_DYN_POST };
 #define BOTH 48    /* bottom taskbar height */
 static void users_open(long long mid, const char *name, int from);
 static int mine_wide(void);
@@ -454,6 +454,10 @@ static void lay_invalidate(void);
 static double nowsec(void);
 static char *play_urls(const char *bvid, long long cid_want, char **aurl_out);
 static char *pgc_play_urls(long long ep_id, const char *bvid, long long cid, char **aurl_out);
+static void art_open_list(void);
+static void art_open_view(long long id);
+static void dyn_publish_text(const char *text);
+static int g_art_view_back;
 static void show_loading(const char *msg);
 
 #if !defined(PLAT_WIN) && !defined(PLAT_ANDROID)
@@ -571,7 +575,7 @@ static int32_t android_input(struct android_app *app, AInputEvent *ev)
 			g_down = 1; g_starty = y; g_lasty = y; g_moved = 0;
 		} else if (act == AMOTION_EVENT_ACTION_MOVE) {
 			/* finger follows the list 1:1, every move event is a frame */
-			if (g_down && (state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW)) {
+			if (g_down && (state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_PGC_DETAIL || state == ST_ART_LIST || state == ST_ART_VIEW || state == ST_DYN_DETAIL)) {
 				int d = y - g_lasty;
 				if (d) {
 					ui_swipe(d);
@@ -587,7 +591,7 @@ static int32_t android_input(struct android_app *app, AInputEvent *ev)
 					if (rv_state == 1) rv_cancel = 1;      /* drop the pending resolve */
 					else { j_stop_video(); g_playing = 0; state = ST_LIST; }
 				}
-				else if ((state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_PGC_DETAIL) && (g_moved || abs(y - g_starty) > 12)) { /* already scrolled */ }
+				else if ((state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_PGC_DETAIL || state == ST_ART_LIST || state == ST_ART_VIEW || state == ST_DYN_DETAIL) && (g_moved || abs(y - g_starty) > 12)) { /* already scrolled */ }
 				else tap(x, y);
 				g_dirty = 1;
 			}
@@ -602,6 +606,10 @@ static int32_t android_input(struct android_app *app, AInputEvent *ev)
 				else { j_stop_video(); g_playing = 0; state = ST_LIST; }
 			}
 			else if (state == ST_REGION) state = ST_LIST;
+			else if (state == ST_ART_LIST) state = ST_LIST;
+			else if (state == ST_ART_VIEW) state = g_art_view_back ? g_art_view_back : ST_ART_LIST;
+			else if (state == ST_DYN_DETAIL) state = ST_DYNAMIC;
+			else if (state == ST_DYN_POST) { cin_hide(); state = ST_DYNAMIC; }
 			else if (state == ST_PGC_HOME || state == ST_PGC_DETAIL) state = ST_LIST;
 			else if (state == ST_LIST && g_page_mode == 8) state = ST_REGION;
 			else if (state == ST_LIST && g_page_mode == 9) state = ST_PGC_HOME;
@@ -798,7 +806,7 @@ static LRESULT CALLBACK ed_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 	if (id == 5) {
 		if (m == WM_KEYDOWN) {
 			if (wp == VK_RETURN) { cin_submit(); return 0; }
-			if (wp == VK_ESCAPE) { cin_hide(); if (state == ST_COMMENTS) { if (cm_sub) cm_close_sub(); else state = ST_DETAIL; } return 0; }
+			if (wp == VK_ESCAPE) { cin_hide(); if (state == ST_COMMENTS) { if (cm_sub) cm_close_sub(); else state = ST_DETAIL; } else if (state == ST_DYN_POST) state = ST_DYNAMIC; return 0; }
 		}
 		return CallWindowProcW(g_ed_old, h, m, wp, lp);
 	}
@@ -1065,7 +1073,7 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 			g_down = 0;
 			ReleaseCapture();
 			if (g_click_stop) { g_click_stop = 0; return 0; }
-			if ((state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_DYNAMIC || state == ST_MSG || state == ST_PGC_DETAIL) && abs(y - g_starty) > 40) ui_swipe(y - g_starty);
+			if ((state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_DYNAMIC || state == ST_MSG || state == ST_PGC_DETAIL || state == ST_ART_LIST || state == ST_ART_VIEW || state == ST_DYN_DETAIL) && abs(y - g_starty) > 40) ui_swipe(y - g_starty);
 			else if (state == ST_LIST && GetTickCount64() - g_ld_tick > 520) {
 				g_pending_menu = 2; g_pm_x = x; g_pm_y = y;
 			}
@@ -1123,6 +1131,10 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 		if (state == ST_MINE && wp == VK_ESCAPE) { state = ST_LIST; return 0; }
 		if (state == ST_REGION && wp == VK_ESCAPE) { state = ST_LIST; return 0; }
 		if (state == ST_PGC_HOME || state == ST_PGC_DETAIL) { if (wp == VK_ESCAPE) { state = ST_LIST; return 0; } }
+		if (state == ST_ART_LIST && wp == VK_ESCAPE) { state = ST_LIST; return 0; }
+		if (state == ST_ART_VIEW && wp == VK_ESCAPE) { state = g_art_view_back ? g_art_view_back : ST_ART_LIST; return 0; }
+		if (state == ST_DYN_DETAIL && wp == VK_ESCAPE) { state = ST_DYNAMIC; return 0; }
+		if (state == ST_DYN_POST && wp == VK_ESCAPE) { cin_hide(); state = ST_DYNAMIC; return 0; }
 		if (state == ST_LIST && g_page_mode == 8 && wp == VK_ESCAPE) { state = ST_REGION; return 0; }
 		if (state == ST_LIST && g_page_mode == 9 && wp == VK_ESCAPE) { state = ST_PGC_HOME; return 0; }
 		if (state == ST_LIST && g_item_menu >= 0 && wp == VK_ESCAPE) { g_item_menu = -1; return 0; }
@@ -3185,7 +3197,7 @@ static void cin_place(void)
 	int ox, oy, w, hh, cw, ch; double sc;
 	if (!g_wnd) return;
 	if (!g_ed_ok) login_edits_ensure();
-	if (!g_cin || !g_ed_ok || state != ST_COMMENTS || g_lang_sheet) { cin_hide(); return; }
+	if (!g_cin || !g_ed_ok || (state != ST_COMMENTS && state != ST_DYN_POST) || g_lang_sheet) { cin_hide(); return; }
 	win_view(g_wnd, &ox, &oy, &w, &hh, &cw, &ch);
 	sc = (double)w / (double)FBW;
 	if (sc < 0.4) { cin_hide(); return; }
@@ -3198,13 +3210,15 @@ static void cin_place(void)
 			SendMessageW(g_cin, WM_SETFONT, (WPARAM)g_cin_font, TRUE);
 		}
 	}
-	MoveWindow(g_cin, ox + (int)(22 * sc + 0.5), oy + (int)((FBH - 50) * sc + 0.5), (int)((FBW - 136) * sc + 0.5), (int)(34 * sc + 0.5), TRUE);
+	if (state == ST_DYN_POST) MoveWindow(g_cin, ox + (int)(28 * sc + 0.5), oy + (int)(514 * sc + 0.5), (int)((FBW - 56) * sc + 0.5), (int)(96 * sc + 0.5), TRUE);
+	else MoveWindow(g_cin, ox + (int)(22 * sc + 0.5), oy + (int)((FBH - 50) * sc + 0.5), (int)((FBW - 136) * sc + 0.5), (int)(34 * sc + 0.5), TRUE);
 	if (!g_cin_vis) { ShowWindow(g_cin, SW_SHOW); g_cin_vis = 1; }
 }
 static void cin_submit(void)
 {
 	char csrf[80], enc[1600], body[2400], *js; long long code; int i;
 	char *p;
+	if (state == ST_DYN_POST) { cin_sync(); dyn_publish_text(g_cin_text); return; }
 	if (!strstr(g_cookie, "SESSDATA=")) { snprintf(cm_msg, sizeof cm_msg, "%s", LX("请先登录再评论", "Log in first")); return; }
 	cin_sync();
 	/* trim */
@@ -3890,6 +3904,25 @@ static char *api_post_web(const char *url, const char *body)
 #endif
 }
 
+static char *api_post_json_web(const char *url, const char *body)
+{
+#ifdef PLAT_WIN
+	char hdr[1600]; size_t n = 0;
+	snprintf(hdr, sizeof hdr, "Content-Type: application/json\r\nAccept: application/json\r\nReferer: https://www.bilibili.com/\r\nOrigin: https://www.bilibili.com\r\nCookie: buvid3=%s; buvid4=%s; %s\r\n", g_b3, g_b4, g_cookie);
+	return (char *)win_http_post(url, body, hdr, &n, UA_D);
+#elif defined(PLAT_ANDROID)
+	{
+		char hdr[900]; size_t n = 0;
+		snprintf(hdr, sizeof hdr, "Content-Type: application/json\r\nAccept: application/json\r\nReferer: https://www.bilibili.com/\r\nOrigin: https://www.bilibili.com\r\nCookie: buvid3=%s; buvid4=%s; %s\r\n", g_b3, g_b4, g_cookie);
+		return (char *)j_http_post(url, body, hdr, &n);
+	}
+#else
+	char cmd[4096];
+	snprintf(cmd, sizeof cmd, CURL " -sS --connect-timeout 4 -m 20 -A '%s' -e '%s' -H 'Content-Type: application/json' -H 'Cookie: buvid3=%s; buvid4=%s; %s' --data-binary '%s' '%s' 2>/dev/null", UA_D, REF, g_b3, g_b4, g_cookie, body, url);
+	return sh("%s", cmd);
+#endif
+}
+
 static void csrf_get(char *o, size_t n)
 {
 	const char *p = strstr(g_cookie, "bili_jct=");
@@ -4249,15 +4282,109 @@ static void draw_follow(void)
 
 
 /* ---------------- following dynamics feed ---------------- */
-typedef struct { char author[48]; char time[24]; char text[220]; char bvid[16]; char title[140]; int is_video; } DynEnt;
+typedef struct {
+	char author[48]; char time[24]; char text[240]; char bvid[16]; char title[140];
+	int is_video; int major;
+	char id[28]; long long article_id;
+	long long like, fwd, cmt; int liked;
+} DynEnt;
 static DynEnt g_dyn[60];
 static int g_dyn_n, g_dyn_scroll, g_dyn_totalH;
 static char g_dyn_msg[90];
+static char g_dyn_banner[110];
+static DynEnt g_dynd;
+static int g_dynd_ok, g_dynd_idx;
+
+#define DYN_ROWH 118
+
+static void dyn_parse_item(const char *ob, DynEnt *de)
+{
+	const char *ma, *md, *mj, *ms;
+	char *t;
+	memset(de, 0, sizeof *de);
+	t = jstr(ob, "id_str", 0);
+	if (t) { snprintf(de->id, sizeof de->id, "%s", t); free(t); }
+	ma = strstr(ob, "\"module_author\":{");
+	if (ma) {
+		t = jstr(ma, "name", 0); if (t) { snprintf(de->author, sizeof de->author, "%s", t); free(t); }
+		t = jstr(ma, "pub_time", 0); if (t) { snprintf(de->time, sizeof de->time, "%s", t); free(t); }
+	}
+	md = strstr(ob, "\"module_dynamic\":{");
+	mj = md ? strstr(md, "\"major\":{") : NULL;
+	if (md) {
+		const char *ds = strstr(md, "\"desc\":{");
+		if (ds) { t = jstr(ds, "text", 0); if (t) { snprintf(de->text, sizeof de->text, "%s", t); free(t); } }
+	}
+	if (mj) {
+		char *mt = jstr(mj, "type", 0);
+		if (mt && strstr(mt, "ARTICLE")) {
+			const char *ar = strstr(mj, "\"article\":{");
+			if (ar) {
+				de->major = 3;
+				de->article_id = jnum(ar, "id", 0);
+				t = jstr(ar, "title", 0);
+				if (t) { snprintf(de->title, sizeof de->title, "%s", t); free(t); }
+				t = jstr(ar, "desc", 0);
+				if (t) { if (!de->text[0]) snprintf(de->text, sizeof de->text, "%s", t); free(t); }
+			}
+		} else if (mt && strstr(mt, "OPUS")) {
+			const char *op = strstr(mj, "\"opus\":{");
+			de->major = 4;
+			if (op) {
+				char *ot = jstr(op, "title", 0);
+				const char *sm = strstr(op, "\"summary\":{");
+				char *st = sm ? jstr(sm, "text", 0) : NULL;
+				if (ot) { snprintf(de->title, sizeof de->title, "%s", ot); free(ot); }
+				if (st && st[0]) snprintf(de->text, sizeof de->text, "%s", st);
+				else if (de->title[0]) snprintf(de->text, sizeof de->text, "%s", de->title);
+				free(st);
+			}
+		} else if (mt && strstr(mt, "DRAW")) {
+			de->major = 2;
+		}
+		free(mt);
+	}
+	{
+		const char *ar = mj ? strstr(mj, "\"archive\":{") : NULL;
+		if (!ar && md) ar = strstr(md, "\"archive\":{");
+		if (ar) {
+			de->major = 1;
+			t = jstr(ar, "bvid", 0);
+			if (t) { snprintf(de->bvid, sizeof de->bvid, "%s", t); free(t); }
+			t = jstr(ar, "title", 0); if (t) { snprintf(de->title, sizeof de->title, "%s", t); free(t); }
+			if (de->bvid[0]) de->is_video = 1;
+		}
+	}
+	if (!de->is_video) {
+		const char *bj = strstr(ob, "\"bvid\":\"");
+		if (bj) {
+			int i = 0; bj += 8;
+			while (*bj && *bj != '"' && i < 15) de->bvid[i++] = *bj++;
+			de->bvid[i] = 0;
+			if (de->bvid[0]) { de->is_video = 1; if (!de->major) de->major = 1; }
+		}
+	}
+	ms = strstr(ob, "\"module_stat\":{");
+	if (ms) {
+		const char *lk = strstr(ms, "\"like\":{");
+		const char *fw = strstr(ms, "\"forward\":{");
+		const char *cm = strstr(ms, "\"comment\":{");
+		if (lk) {
+			const char *le = json_obj_end(lk);
+			const char *st = strstr(lk, "\"status\":true");
+			de->like = jnum(lk, "count", 0);
+			if (st && st < le) de->liked = 1;
+		}
+		if (fw) de->fwd = jnum(fw, "count", 0);
+		if (cm) de->cmt = jnum(cm, "count", 0);
+	}
+	if (!de->text[0] && de->title[0]) snprintf(de->text, sizeof de->text, "%s", de->title);
+}
 
 static void dyn_open(void)
 {
 	char *js, *q;
-	g_dyn_n = 0; g_dyn_scroll = 0; g_dyn_msg[0] = 0;
+	g_dyn_n = 0; g_dyn_scroll = 0; g_dyn_msg[0] = 0; g_dyn_banner[0] = 0;
 	state = ST_DYNAMIC;
 	if (!strstr(g_cookie, "SESSDATA=")) { snprintf(g_dyn_msg, sizeof g_dyn_msg, "%s", LX("请先在设置里登录", "Log in first (Settings)")); return; }
 	js = api_get_ua("https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all?type=all&page=1&features=itemOpusStyle", UA_D);
@@ -4271,37 +4398,14 @@ static void dyn_open(void)
 	if (q) {
 		q = strchr(q, '[') + 1;
 		while (*q && g_dyn_n < 60) {
-			const char *st, *en; int n; char *ob, *t;
+			const char *st, *en; int n; char *ob;
 			while (*q && *q != '{' && *q != ']') q++;
 			if (*q != '{') break;
 			st = q; en = json_obj_end(st); n = (int)(en - st);
 			ob = malloc((size_t)n + 1); memcpy(ob, st, (size_t)n); ob[n] = 0;
 			{
 				DynEnt *de = &g_dyn[g_dyn_n];
-				const char *ma = strstr(ob, "\"module_author\":");
-				const char *md = strstr(ob, "\"module_dynamic\":");
-				const char *ar;
-				memset(de, 0, sizeof *de);
-				if (ma) {
-					t = jstr(ma, "name", 0); if (t) { snprintf(de->author, sizeof de->author, "%s", t); free(t); }
-					t = jstr(ma, "pub_time", 0); if (t) { snprintf(de->time, sizeof de->time, "%s", t); free(t); }
-				}
-				if (md) {
-					const char *ds = strstr(md, "\"desc\":");
-					if (ds) { t = jstr(ds, "text", 0); if (t) { snprintf(de->text, sizeof de->text, "%s", t); free(t); } }
-				}
-				ar = strstr(ob, "\"archive\":{");
-				if (ar) {
-					t = jstr(ar, "bvid", 0);
-					if (t) { snprintf(de->bvid, sizeof de->bvid, "%s", t); free(t); }
-					t = jstr(ar, "title", 0); if (t) { snprintf(de->title, sizeof de->title, "%s", t); free(t); }
-					if (de->bvid[0]) de->is_video = 1;
-				}
-				if (!de->is_video) {
-					const char *bj = strstr(ob, "\"bvid\":\"");
-					if (bj) { int i = 0; bj += 8; while (*bj && *bj != '"' && i < 15) de->bvid[i++] = *bj++; de->bvid[i] = 0; if (de->bvid[0]) de->is_video = 1; }
-				}
-				if (!de->text[0] && de->title[0]) snprintf(de->text, sizeof de->text, "%s", de->title);
+				dyn_parse_item(ob, de);
 				if (de->author[0]) g_dyn_n++;
 			}
 			free(ob);
@@ -4327,30 +4431,317 @@ static void draw_dynamic(void)
 		snprintf(tb, sizeof tb, LX("关注动态 (%d)", "Following feed (%d)"), g_dyn_n);
 		text(68, 14, tb, C_FG, 1);
 	}
+	fill(FBW - 92, 8, 82, 28, C_ACC);
+	text(FBW - 92 + (82 - text_w(LX("发布", "Post"), 1)) / 2, 14, LX("发布", "Post"), 0xffffff, 1);
 	if (g_dyn_msg[0]) { text(20, 100, g_dyn_msg, C_DIM, 1); g_dyn_totalH = 0; return; }
-	g_dyn_totalH = g_dyn_n * 96;
+	g_dyn_totalH = g_dyn_n * DYN_ROWH;
 	y = 48 - g_dyn_scroll;
-	for (i = 0; i < g_dyn_n; i++, y += 96) {
-		char cut[120], head[80];
-		if (y + 96 < 44 || y > FBH) continue;
+	for (i = 0; i < g_dyn_n; i++, y += DYN_ROWH) {
+		char cut[120], head[100], cnt[64];
+		if (y + DYN_ROWH < 44 || y > FBH) continue;
 		snprintf(head, sizeof head, "%s%s%s", g_dyn[i].author, g_dyn[i].time[0] ? " · " : "", g_dyn[i].time);
 		utf8_snip(head, cut, 72);
 		text(12, y + 8, cut, C_ACC, 1);
-		utf8_snip(g_dyn[i].text[0] ? g_dyn[i].text : " ", cut, 112);
-		text(12, y + 30, cut, C_FG, 1);
 		if (g_dyn[i].is_video) {
-			char vb[160];
+			char vb[200];
+			utf8_snip(g_dyn[i].text[0] ? g_dyn[i].text : g_dyn[i].title, cut, 112);
+			text(12, y + 30, cut, C_FG, 1);
 			snprintf(vb, sizeof vb, "[%s] %s", g_dyn[i].bvid, g_dyn[i].title[0] ? g_dyn[i].title : g_dyn[i].text);
 			utf8_snip(vb, cut, 112);
 			text(12, y + 52, cut, C_DIM, 1);
-			text(FBW - 58, y + 66, LX("详情 >", "open >"), C_ACC, 1);
+		} else if (g_dyn[i].major == 3) {
+			char ab[200];
+			snprintf(ab, sizeof ab, "[专栏] %s", g_dyn[i].title[0] ? g_dyn[i].title : g_dyn[i].text);
+			utf8_snip(ab, cut, 112);
+			text(12, y + 30, cut, C_FG, 1);
+			utf8_snip(g_dyn[i].text[0] ? g_dyn[i].text : " ", cut, 112);
+			text(12, y + 52, cut, C_DIM, 1);
 		} else {
-			text(12, y + 52, LX("（图文动态）", "(text / image post)"), C_DIM, 1);
+			utf8_snip(g_dyn[i].text[0] ? g_dyn[i].text : LX("（图文动态）", "(image/text post)"), cut, 112);
+			text(12, y + 30, cut, C_FG, 1);
+			if (g_dyn[i].major == 4) text(12, y + 52, LX("（图文 / 专栏）", "(opus post)"), C_DIM, 1);
 		}
-		fill(12, y + 94, FBW - 24, 1, C_SEL);
+		fill(12, y + 72, 116, 36, g_dyn[i].liked ? C_ACC : C_SEL);
+		snprintf(cnt, sizeof cnt, "%s %lld", LX("赞", "Like"), g_dyn[i].like);
+		text(12 + (116 - text_w(cnt, 1)) / 2, y + 82, cnt, g_dyn[i].liked ? 0xffffff : C_FG, 1);
+		fill(136, y + 72, 116, 36, C_SEL);
+		snprintf(cnt, sizeof cnt, "%s %lld", LX("转发", "Repost"), g_dyn[i].fwd);
+		text(136 + (116 - text_w(cnt, 1)) / 2, y + 82, cnt, C_FG, 1);
+		fill(260, y + 72, 92, 36, C_SEL);
+		text(260 + (92 - text_w(LX("详情", "Open"), 1)) / 2, y + 82, LX("详情", "Open"), C_FG, 1);
+		snprintf(cnt, sizeof cnt, "%s %lld", LX("评", "Cmts"), g_dyn[i].cmt);
+		text(362, y + 82, cnt, C_DIM, 1);
+		fill(12, y + DYN_ROWH - 2, FBW - 24, 1, C_SEL);
+	}
+	if (g_dyn_banner[0]) {
+		char cutb[90];
+		fill(10, FBH - 38, FBW - 20, 28, C_SEL);
+		utf8_snip(g_dyn_banner, cutb, 44);
+		text((FBW - text_w(cutb, 1)) / 2, FBH - 31, cutb, C_ACC, 1);
 	}
 }
 
+static int dyn_find_idx(const char *id)
+{
+	int i;
+	for (i = 0; i < g_dyn_n; i++) if (!strcmp(g_dyn[i].id, id)) return i;
+	return -1;
+}
+
+static void dyn_json_esc(const char *s, char *o, int cap)
+{
+	int n = 0;
+	while (*s && n < cap - 8) {
+		unsigned char c = (unsigned char)*s++;
+		if (c == '"' || c == '\\') { o[n++] = '\\'; o[n++] = (char)c; }
+		else if (c == '\n') { o[n++] = '\\'; o[n++] = 'n'; }
+		else if (c == '\r') { o[n++] = '\\'; o[n++] = 'r'; }
+		else if (c == '\t') { o[n++] = '\\'; o[n++] = 't'; }
+		else if (c >= 0x20) o[n++] = (char)c;
+	}
+	o[n] = 0;
+}
+
+static int dyn_commit(const char *text, const char *repost_id, char *err, int errn)
+{
+	char csrf[80], esc[1600], *body, *js, *m;
+	char url[260];
+	int ok = 0; long long code;
+	csrf_get(csrf, sizeof csrf);
+	if (!csrf[0]) { snprintf(err, (size_t)errn, "%s", LX("缺少 csrf，请重新登录", "No csrf, re-login")); return -1; }
+	dyn_json_esc(text ? text : "", esc, sizeof esc);
+	body = malloc(4096);
+	if (!body) { snprintf(err, (size_t)errn, "oom"); return -1; }
+	if (repost_id && repost_id[0]) {
+		snprintf(body, 4096, "{\"dyn_req\":{\"content\":{\"contents\":[%s%s%s]},\"pics\":[],\"scene\":4,\"meta\":{\"app_meta\":{\"from\":\"create.dynamic.web\",\"mobi_app\":\"web\"}},\"option\":{\"aigc\":2}},\"web_repost_src\":{\"dyn_id_str\":\"%s\"}}",
+		         esc[0] ? "{\"raw_text\":\"" : "", esc, esc[0] ? "\",\"type\":1,\"biz_id\":\"\"}" : "", repost_id);
+	} else {
+		snprintf(body, 4096, "{\"dyn_req\":{\"content\":{\"contents\":[{\"raw_text\":\"%s\",\"type\":1,\"biz_id\":\"\"}]},\"pics\":[],\"scene\":2,\"meta\":{\"app_meta\":{\"from\":\"create.dynamic.web\",\"mobi_app\":\"web\"}},\"option\":{\"aigc\":2}}}", esc);
+	}
+	snprintf(url, sizeof url, "https://api.bilibili.com/x/dynamic/feed/create/dyn?csrf=%s&platform=web", csrf);
+	js = api_post_json_web(url, body);
+	free(body);
+	if (!js) { snprintf(err, (size_t)errn, "%s", LX("网络错误", "Network error")); return -1; }
+	code = jnum(js, "code", -1);
+	if (code == 0) ok = 1;
+	else {
+		m = jstr(js, "message", 0);
+		snprintf(err, (size_t)errn, "%s(%lld)", (m && m[0]) ? m : "failed", code);
+		free(m);
+	}
+	free(js);
+	return ok ? 0 : -1;
+}
+
+static void dyn_do_like(DynEnt *de, int update_idx)
+{
+	char csrf[80], url[260], body[260], *js, *m;
+	long long code;
+	int ni;
+	if (!strstr(g_cookie, "SESSDATA=")) { snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", LX("请先登录", "Log in first")); return; }
+	if (!de->id[0]) { snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", LX("缺少动态 ID", "Missing dynamic id")); return; }
+	csrf_get(csrf, sizeof csrf);
+	if (!csrf[0]) { snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", LX("缺少 csrf，请重新登录", "No csrf, re-login")); return; }
+	snprintf(url, sizeof url, "https://api.bilibili.com/x/dynamic/feed/dyn/thumb?csrf=%s", csrf);
+	snprintf(body, sizeof body, "{\"dyn_id_str\":\"%s\",\"up\":%d}", de->id, de->liked ? 2 : 1);
+	js = api_post_json_web(url, body);
+	if (!js) { snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", LX("网络错误", "Network error")); return; }
+	code = jnum(js, "code", -1);
+	if (code == 0) {
+		de->liked = !de->liked;
+		de->like += de->liked ? 1 : -1;
+		if (de->like < 0) de->like = 0;
+		snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", de->liked ? LX("已点赞", "Liked") : LX("已取消点赞", "Like removed"));
+		ni = dyn_find_idx(de->id);
+		if (ni >= 0 && update_idx >= 0 && &g_dyn[ni] != de) g_dyn[ni] = *de;
+		if (g_dynd_ok && &g_dynd != de && !strcmp(g_dynd.id, de->id)) g_dynd = *de;
+	} else {
+		m = jstr(js, "message", 0);
+		snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s(%lld)", (m && m[0]) ? m : "failed", code);
+		free(m);
+	}
+	free(js);
+}
+
+static void dyn_do_forward(DynEnt *de)
+{
+	char err[110];
+	if (!strstr(g_cookie, "SESSDATA=")) { snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", LX("请先登录", "Log in first")); return; }
+	if (!de->id[0]) { snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", LX("缺少动态 ID", "Missing dynamic id")); return; }
+	if (dyn_commit("", de->id, err, sizeof err) == 0) {
+		int ni;
+		de->fwd++;
+		snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", LX("转发成功", "Reposted"));
+		ni = dyn_find_idx(de->id);
+		if (ni >= 0 && &g_dyn[ni] != de) g_dyn[ni] = *de;
+		if (g_dynd_ok && &g_dynd != de && !strcmp(g_dynd.id, de->id)) g_dynd = *de;
+	} else snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", err);
+}
+
+static void dyn_publish_text(const char *text)
+{
+	char err[110], keep[110];
+	const char *p = text;
+	while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
+	if (!p[0]) { snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", LX("动态内容不能为空", "Post cannot be empty")); return; }
+	if (!strstr(g_cookie, "SESSDATA=")) { snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", LX("请先登录", "Log in first")); return; }
+	if (dyn_commit(p, NULL, err, sizeof err) != 0) { snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", err); return; }
+#ifdef PLAT_WIN
+	if (g_cin) SendMessageW(g_cin, WM_SETTEXT, 0, (LPARAM)L"");
+#endif
+	snprintf(keep, sizeof keep, "%s", LX("动态已发布", "Dynamic posted"));
+	dyn_open();
+	snprintf(g_dyn_banner, sizeof g_dyn_banner, "%s", keep);
+}
+
+static void dyn_post_open(void)
+{
+	state = ST_DYN_POST;
+	g_dyn_banner[0] = 0;
+#ifdef PLAT_WIN
+	if (g_cin) SendMessageW(g_cin, WM_SETTEXT, 0, (LPARAM)L"");
+	render(); bak_present();
+	cin_focus();
+#endif
+}
+
+static void dyn_open_detail(int idx)
+{
+	if (idx < 0 || idx >= g_dyn_n) return;
+	g_dynd = g_dyn[idx];
+	g_dynd_ok = 1; g_dynd_idx = idx;
+	g_dyn_banner[0] = 0;
+	state = ST_DYN_DETAIL;
+}
+
+static void draw_dyn_detail(void)
+{
+	char cut[120], cnt[64];
+	int lines = 0, y = 62;
+	fill(0, 0, FBW, FBH, C_BG);
+	fill(0, 0, FBW, 44, C_TOP); fill(0, 0, FBW, 2, C_ACC); fill(0, 0, 56, 44, C_CARD);
+	text(18, 14, "<", C_FG, 2);
+	snprintf(cut, sizeof cut, "%s", g_dynd.author[0] ? g_dynd.author : LX("动态详情", "Dynamic"));
+	text(68, 14, cut, C_FG, 1);
+	if (g_dynd.time[0]) text(24, 48, g_dynd.time, C_DIM, 1);
+	if (g_dynd.text[0]) lines = text_wrap(16, y, FBW - 32, g_dynd.text, C_FG, 1, 12);
+	y += lines * 18 + 12;
+	if (g_dynd.is_video) {
+		char vb[220];
+		snprintf(vb, sizeof vb, "[%s] %s", g_dynd.bvid, g_dynd.title[0] ? g_dynd.title : g_dynd.text);
+		utf8_snip(vb, cut, 44);
+		if (y < FBH - 190) text(16, y, cut, C_ACC, 1);
+	} else if (g_dynd.major == 3) {
+		char vb[220];
+		snprintf(vb, sizeof vb, "[专栏] %s", g_dynd.title[0] ? g_dynd.title : g_dynd.text);
+		utf8_snip(vb, cut, 44);
+		if (y < FBH - 190) text(16, y, cut, C_ACC, 1);
+	}
+	if (g_dynd.is_video || g_dynd.major == 3) {
+		fill(16, FBH - 170, FBW - 32, 44, C_ACC);
+		snprintf(cut, sizeof cut, "%s", g_dynd.is_video ? LX("播放视频", "Play video") : LX("查看专栏", "Read article"));
+		text((FBW - text_w(cut, 1)) / 2, FBH - 158, cut, 0xffffff, 1);
+	}
+	{
+		int by = FBH - 108;
+		fill(16, by, (FBW - 42) / 2, 46, g_dynd.liked ? C_ACC : C_SEL);
+		snprintf(cnt, sizeof cnt, "%s %lld", LX("赞", "Like"), g_dynd.like);
+		text(16 + ((FBW - 42) / 2 - text_w(cnt, 1)) / 2, by + 15, cnt, g_dynd.liked ? 0xffffff : C_FG, 1);
+		fill(26 + (FBW - 42) / 2, by, (FBW - 42) / 2, 46, C_SEL);
+		snprintf(cnt, sizeof cnt, "%s %lld", LX("转发", "Repost"), g_dynd.fwd);
+		text(26 + (FBW - 42) / 2 + ((FBW - 42) / 2 - text_w(cnt, 1)) / 2, by + 15, cnt, C_FG, 1);
+	}
+	snprintf(cnt, sizeof cnt, "%s %lld    %s", LX("评论", "Comments"), g_dynd.cmt, g_dynd.id[0] ? g_dynd.id : "");
+	utf8_snip(cnt, cut, 56);
+	text(20, FBH - 52, cut, C_DIM, 1);
+	if (g_dyn_banner[0]) {
+		char cb[100];
+		utf8_snip(g_dyn_banner, cb, 40);
+		text((FBW - text_w(cb, 1)) / 2, FBH - 24, cb, C_ACC, 1);
+	}
+}
+
+static void draw_dyn_post(void)
+{
+	fill(0, 0, FBW, FBH, C_BG);
+	fill(0, 0, FBW, 44, C_TOP); fill(0, 0, FBW, 2, C_ACC); fill(0, 0, 56, 44, C_CARD);
+	text(18, 14, "<", C_FG, 2);
+	text(68, 14, LX("发布动态", "New dynamic"), C_FG, 1);
+#ifdef PLAT_WIN
+	text(20, 70, LX("在下方输入框写动态内容，回车或点按钮发布", "Type below, press Enter or tap Post"), C_DIM, 1);
+	fill(16, 504, FBW - 32, 118, C_CARD);
+	fill(16, 504, FBW - 32, 2, C_ACC);
+	fill(34, 632, FBW - 68, 48, C_ACC);
+	text((FBW - text_w(LX("发布", "Post"), 1)) / 2, 645, LX("发布", "Post"), 0xffffff, 1);
+#else
+	text(20, 90, LX("安卓端暂未接入动态输入法", "Android input is not available"), C_DIM, 1);
+	text(20, 120, LX("请先在 Windows 端发布，后续版本补齐", "Use the Windows client for now"), C_DIM, 1);
+#endif
+	if (g_dyn_banner[0]) {
+		char cb[100]; utf8_snip(g_dyn_banner, cb, 40);
+		text((FBW - text_w(cb, 1)) / 2, 696, cb, C_ACC, 1);
+	}
+}
+
+static void dyn_tap(int sx, int sy)
+{
+	if (state == ST_DYN_POST) {
+		if (sy < 44) { if (sx < 60) { cin_hide(); state = ST_DYNAMIC; } return; }
+#ifdef PLAT_WIN
+		if (sy >= 632 && sy < 680 && sx >= 34 && sx < FBW - 34) cin_submit();
+		else cin_focus();
+#endif
+		return;
+	}
+	if (state == ST_DYN_DETAIL) {
+		if (sy < 44) { if (sx < 60) state = ST_DYNAMIC; return; }
+		if (sy >= FBH - 170 && sy < FBH - 126) {
+			if (g_dynd.is_video) {
+				Item hit; memset(&hit, 0, sizeof hit);
+				snprintf(hit.bvid, sizeof hit.bvid, "%s", g_dynd.bvid);
+				snprintf(hit.title, sizeof hit.title, "%s", g_dynd.title[0] ? g_dynd.title : g_dynd.text);
+				snprintf(hit.owner, sizeof hit.owner, "%s", g_dynd.author);
+				detail_open(&hit);
+			} else if (g_dynd.major == 3 && g_dynd.article_id > 0) art_open_view(g_dynd.article_id);
+			return;
+		}
+		if (sy >= FBH - 108 && sy < FBH - 62) {
+			if (sx < FBW / 2) dyn_do_like(&g_dynd, 1);
+			else dyn_do_forward(&g_dynd);
+		}
+		return;
+	}
+	if (state == ST_DYNAMIC) {
+		if (sy < 44) {
+			if (sx >= FBW - 96 && sx < FBW - 6) dyn_post_open();
+			else if (sx < 60) mine_back();
+			return;
+		}
+		if (sy >= 48 && g_dyn_n > 0) {
+			int off = sy - 48 + g_dyn_scroll;
+			int i = off / DYN_ROWH, ry = off % DYN_ROWH;
+			if (i >= 0 && i < g_dyn_n) {
+				if (ry >= 70 && ry < 114) {
+					int px = sx;
+					if (px >= 12 && px < 128) dyn_do_like(&g_dyn[i], i);
+					else if (px >= 136 && px < 252) dyn_do_forward(&g_dyn[i]);
+					else dyn_open_detail(i);
+				} else if (g_dyn[i].is_video) {
+					Item hit; memset(&hit, 0, sizeof hit);
+					snprintf(hit.bvid, sizeof hit.bvid, "%s", g_dyn[i].bvid);
+					snprintf(hit.title, sizeof hit.title, "%s", g_dyn[i].title[0] ? g_dyn[i].title : g_dyn[i].text);
+					snprintf(hit.owner, sizeof hit.owner, "%s", g_dyn[i].author);
+					detail_open(&hit);
+				} else if (g_dyn[i].major == 3 && g_dyn[i].article_id > 0) {
+					art_open_view(g_dyn[i].article_id);
+				} else {
+					dyn_open_detail(i);
+				}
+			}
+		}
+		return;
+	}
+}
 
 /* ---------------- message center: replies / @ / likes ---------------- */
 typedef struct { char head[72]; char body[200]; char title[140]; char bvid[16]; char when[24]; } MsgEnt;
@@ -7087,14 +7478,15 @@ static void draw_header(void)
 			else snprintf(st, sizeof(st), "%s  %s", page_title, fmt);
 		}
 		if (home) {
-			const char *lb[6]; int tx[6] = { 8, 58, 108, 158, 208, 258 }, tw5 = 46, ti; int act[6];
+			const char *lb[7]; int ti; int act[7];
 			lb[0] = LX("推荐", "For you"); lb[1] = LX("热门", "Hot"); lb[2] = LX("排行", "Rank");
-			lb[3] = LX("直播", "Live"); lb[4] = LX("分区", "Zones"); lb[5] = LX("番剧", "Anime");
+			lb[3] = LX("直播", "Live"); lb[4] = LX("分区", "Zones"); lb[5] = LX("番剧", "Anime"); lb[6] = LX("专栏", "Articles");
 			act[0] = (g_page_mode == 2); act[1] = (g_page_mode == 0); act[2] = (g_page_mode == 5);
-			act[3] = (g_page_mode == 3 || g_page_mode == 4); act[4] = 0; act[5] = 0;
-			for (ti = 0; ti < 6; ti++) {
-				fill(tx[ti], 46, tw5, 34, act[ti] ? C_ACC : C_CARD);
-				text(tx[ti] + (tw5 - text_w(lb[ti], 1)) / 2, 55, lb[ti], act[ti] ? 0xffffff : C_FG, 1);
+			act[3] = (g_page_mode == 3 || g_page_mode == 4); act[4] = 0; act[5] = 0; act[6] = 0;
+			for (ti = 0; ti < 7; ti++) {
+				int tx = 6 + ti * 44;
+				fill(tx, 46, 40, 34, act[ti] ? C_ACC : C_CARD);
+				text(tx + (40 - text_w(lb[ti], 1)) / 2, 55, lb[ti], act[ti] ? 0xffffff : C_FG, 1);
 			}
 			text(FBW - 8 - text_w(st, 1), 55, st, C_DIM, 1);
 		} else {
@@ -7706,6 +8098,316 @@ static void play_pgc_ep(int i)
 	g_play_back = ST_PGC_DETAIL;
 	g_play_cid = pe->cid;
 	play_item(&it);
+}
+
+/* ---------------- articles (column / read) ---------------- */
+typedef struct { long long id; char title[160]; char author[48]; char summary[220]; } ArtEnt;
+static ArtEnt g_art[60];
+static int g_art_n, g_art_scroll, g_art_totalH;
+static char g_art_msg[100];
+static char g_art_title[200], g_art_author[60], g_art_meta[120];
+static char *g_art_body;
+static char **g_art_lines;
+static int g_art_nlines, g_art_view_scroll, g_art_view_totalH;
+
+static void art_free_lines(void)
+{
+	int i;
+	if (g_art_lines) {
+		for (i = 0; i < g_art_nlines; i++) free(g_art_lines[i]);
+		free(g_art_lines);
+	}
+	g_art_lines = NULL; g_art_nlines = 0;
+}
+
+static unsigned art_u8next(const char **pp)
+{
+	const unsigned char *p = (const unsigned char *)*pp;
+	unsigned cp;
+	if (!*p) return 0;
+	if (*p < 0x80) { cp = *p++; }
+	else if ((*p & 0xE0) == 0xC0 && p[1]) { cp = ((unsigned)(p[0] & 0x1F) << 6) | (p[1] & 0x3F); p += 2; }
+	else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) { cp = ((unsigned)(p[0] & 0x0F) << 12) | ((unsigned)(p[1] & 0x3F) << 6) | (p[2] & 0x3F); p += 3; }
+	else if ((*p & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) { cp = ((unsigned)(p[0] & 0x07) << 18) | ((unsigned)(p[1] & 0x3F) << 12) | ((unsigned)(p[2] & 0x3F) << 6) | (p[3] & 0x3F); p += 4; }
+	else { cp = *p++; }
+	*pp = (const char *)p;
+	return cp;
+}
+
+static void art_put_utf8(char **dp, const char *end, unsigned cp)
+{
+	char *d = *dp;
+	if (cp < 0x80) { if (d + 1 < end) *d++ = (char)cp; }
+	else if (cp < 0x800) { if (d + 2 < end) { *d++ = (char)(0xC0 | (cp >> 6)); *d++ = (char)(0x80 | (cp & 0x3F)); } }
+	else if (cp < 0x10000) { if (d + 3 < end) { *d++ = (char)(0xE0 | (cp >> 12)); *d++ = (char)(0x80 | ((cp >> 6) & 0x3F)); *d++ = (char)(0x80 | (cp & 0x3F)); } }
+	else { if (d + 4 < end) { *d++ = (char)(0xF0 | (cp >> 18)); *d++ = (char)(0x80 | ((cp >> 12) & 0x3F)); *d++ = (char)(0x80 | ((cp >> 6) & 0x3F)); *d++ = (char)(0x80 | (cp & 0x3F)); } }
+	*dp = d;
+}
+
+static void art_nl(char **dp, const char *end, int twice)
+{
+	char *d = *dp;
+	int nl = (*d == '\n');
+	if (d < end - 1) *d++ = '\n';
+	if (twice && nl && d > *dp - 1 && d < end - 1 && *(d - 2) != '\n') *d++ = '\n';
+	*dp = d;
+}
+
+static void art_html_text(const char *h, char **outp)
+{
+	size_t cap = strlen(h) + 512, oi = 0;
+	char *o = malloc(cap), *d;
+	if (!o) { *outp = NULL; return; }
+	d = o;
+	while (*h && d < o + cap - 12) {
+		if (!strncmp(h, "<script", 7) || !strncmp(h, "<style", 6)) {
+			const char *e = strstr(h, !strncmp(h, "<script", 7) ? "</script>" : "</style>");
+			h = e ? e + (!strncmp(h, "<script", 7) ? 9 : 8) : h + strlen(h);
+			continue;
+		}
+		if (*h == '<') {
+			if (!strncmp(h, "<br", 3)) { art_nl(&d, o + cap, 0); }
+			else if (!strncmp(h, "<img", 4)) { const char *t = "[图片]"; while (*t && d < o + cap - 1) *d++ = *t++; }
+			else if (!strncmp(h, "</p", 3) || !strncmp(h, "</h1", 4) || !strncmp(h, "</h2", 4) || !strncmp(h, "</h3", 4) || !strncmp(h, "</div", 5) || !strncmp(h, "</tr", 4) || !strncmp(h, "</blockquote", 12)) art_nl(&d, o + cap, 1);
+			else if (!strncmp(h, "</li", 4)) art_nl(&d, o + cap, 0);
+			{
+				const char *e = strchr(h, '>');
+				h = e ? e + 1 : h + strlen(h);
+			}
+			continue;
+		}
+		if (*h == '&') {
+			if (!strncmp(h, "&nbsp;", 6)) { *d++ = ' '; h += 6; continue; }
+			if (!strncmp(h, "&amp;", 5)) { *d++ = '&'; h += 5; continue; }
+			if (!strncmp(h, "&lt;", 4)) { *d++ = '<'; h += 4; continue; }
+			if (!strncmp(h, "&gt;", 4)) { *d++ = '>'; h += 4; continue; }
+			if (!strncmp(h, "&quot;", 6)) { *d++ = '"'; h += 6; continue; }
+			if (!strncmp(h, "&#39;", 5)) { *d++ = '\''; h += 5; continue; }
+			if (!strncmp(h, "&#x", 3) || !strncmp(h, "&#X", 3)) {
+				unsigned v = 0; const char *q = h + 3; int any = 0;
+				while ((*q >= '0' && *q <= '9') || (*q >= 'a' && *q <= 'f') || (*q >= 'A' && *q <= 'F')) { int x = *q <= '9' ? *q - '0' : (*q <= 'F' ? *q - 'A' + 10 : *q - 'a' + 10); v = v * 16 + (unsigned)x; q++; any = 1; }
+				if (any && *q == ';') { if (v) art_put_utf8(&d, o + cap, v); h = q + 1; continue; }
+			}
+			if (h[1] == '#') {
+				unsigned v = 0; const char *q = h + 2; int any = 0;
+				while (*q >= '0' && *q <= '9') { v = v * 10 + (unsigned)(*q - '0'); q++; any = 1; }
+				if (any && *q == ';') { if (v) art_put_utf8(&d, o + cap, v); h = q + 1; continue; }
+			}
+		}
+		if (*h == '\r' || *h == '\t') { *d++ = ' '; h++; continue; }
+		*d++ = *h++;
+	}
+	*d = 0; oi = (size_t)(d - o);
+	while (oi > 0 && (o[oi - 1] == '\n' || o[oi - 1] == ' ')) o[--oi] = 0;
+	*outp = o;
+}
+
+static void art_layout_body(void)
+{
+	int cap = 64, n = 0, curw = 0, len = 0;
+	char cur[200];
+	const char *p;
+	char *r, *w;
+	int nl = 0;
+	art_free_lines();
+	if (!g_art_body) return;
+	r = g_art_body; w = g_art_body;
+	while (*r) {
+		unsigned char c = (unsigned char)*r;
+		if (c == '\r') { r++; continue; }
+		if (c == '\n') { if (nl < 2) *w++ = '\n'; nl++; r++; continue; }
+		if (c == ' ' || c == '\t') {
+			if (nl) { r++; continue; }
+			if (w > g_art_body && w[-1] == ' ') { r++; continue; }
+			*w++ = ' '; r++; continue;
+		}
+		nl = 0; *w++ = *r++;
+	}
+	*w = 0;
+	g_art_lines = (char **)malloc((size_t)cap * sizeof(char *));
+	if (!g_art_lines) { g_art_nlines = 0; return; }
+	p = g_art_body;
+	while (*p && n < 3000) {
+		const char *s0;
+		unsigned cp;
+		int ww, l;
+		if (*p == '\n') {
+			if (len > 0) {
+				cur[len] = 0;
+				if (n >= cap) { cap *= 2; g_art_lines = (char **)realloc(g_art_lines, (size_t)cap * sizeof(char *)); }
+				if (g_art_lines) { g_art_lines[n] = (char *)malloc((size_t)len + 1); if (g_art_lines[n]) { memcpy(g_art_lines[n], cur, (size_t)len + 1); n++; } }
+				len = 0; curw = 0;
+			}
+			p++;
+			continue;
+		}
+		s0 = p;
+		cp = art_u8next(&p);
+		ww = (cp >= 0x2e80) ? 2 : 1;
+		l = (int)(p - s0);
+		if (len > 0 && curw + ww > 56) {
+			cur[len] = 0;
+			if (n >= cap) { cap *= 2; g_art_lines = (char **)realloc(g_art_lines, (size_t)cap * sizeof(char *)); }
+			if (g_art_lines) { g_art_lines[n] = (char *)malloc((size_t)len + 1); if (g_art_lines[n]) { memcpy(g_art_lines[n], cur, (size_t)len + 1); n++; } }
+			len = 0; curw = 0;
+		}
+		if (len + l < (int)sizeof cur - 1) { memcpy(cur + len, s0, (size_t)l); len += l; curw += ww; }
+	}
+	if (len > 0 && n < 3000) {
+		cur[len] = 0;
+		if (n >= cap) { cap *= 2; g_art_lines = (char **)realloc(g_art_lines, (size_t)cap * sizeof(char *)); }
+		if (g_art_lines) { g_art_lines[n] = (char *)malloc((size_t)len + 1); if (g_art_lines[n]) { memcpy(g_art_lines[n], cur, (size_t)len + 1); n++; } }
+	}
+	g_art_nlines = n;
+}
+
+static void art_open_list(void)
+{
+	char *js, *t, *p, *q;
+	g_art_n = 0; g_art_scroll = 0; g_art_msg[0] = 0;
+	show_loading("loading articles...");
+	js = api_get("https://api.bilibili.com/x/article/rank/list?cid=2");
+	if (!js) { snprintf(g_art_msg, sizeof g_art_msg, "%s", LX("网络错误", "Network error")); state = ST_ART_LIST; return; }
+	if (jnum(js, "code", 0) != 0) { t = jstr(js, "message", 0); snprintf(g_art_msg, sizeof g_art_msg, "%s", t ? t : "failed"); free(t); free(js); state = ST_ART_LIST; return; }
+	p = strstr(js, "\"data\":[");
+	if (p) {
+		q = strchr(p, '[') + 1;
+		while (*q && g_art_n < 60) {
+			const char *es, *ee; int n; char *ob;
+			while (*q && *q != '{' && *q != ']') q++;
+			if (*q != '{') break;
+			es = q; ee = json_obj_end(es); n = (int)(ee - es);
+			ob = malloc((size_t)n + 1); memcpy(ob, es, (size_t)n); ob[n] = 0;
+			{
+				long long id = jnum(ob, "id", 0);
+				t = jstr(ob, "title", 0);
+				if (id > 0 && t && t[0]) {
+					ArtEnt *ae = &g_art[g_art_n]; char *a = jstr(ob, "author", 0), *sm = jstr(ob, "summary", 0);
+					memset(ae, 0, sizeof *ae); ae->id = id;
+					strip_html(t); snprintf(ae->title, sizeof ae->title, "%s", t);
+					if (a) { char *an = jstr(a, "name", 0); if (an) { snprintf(ae->author, sizeof ae->author, "%s", an); free(an); } free(a); }
+					if (sm) { strip_html(sm); snprintf(ae->summary, sizeof ae->summary, "%s", sm); free(sm); }
+					g_art_n++;
+				}
+				free(t);
+			}
+			free(ob);
+			q = (char *)ee;
+			while (*q == ',' || *q == ' ' || *q == '\n') q++;
+			if (*q == ']') break;
+		}
+	}
+	free(js);
+	if (!g_art_n) snprintf(g_art_msg, sizeof g_art_msg, "%s", LX("暂时没有专栏文章", "No articles"));
+	state = ST_ART_LIST;
+#ifdef PLAT_ANDROID
+	g_dirty = 1;
+#endif
+}
+
+static void art_open_view(long long id)
+{
+	char url[180], *js, *t;
+	if (state != ST_LOADING) g_art_view_back = state;
+	show_loading("loading article...");
+	snprintf(url, sizeof url, "https://api.bilibili.com/x/article/view?id=%lld", id);
+	js = api_get(url);
+	art_free_lines();
+	if (g_art_body) { free(g_art_body); g_art_body = NULL; }
+	g_art_title[0] = 0; g_art_author[0] = 0; g_art_meta[0] = 0; g_art_msg[0] = 0;
+	g_art_view_scroll = 0; g_art_view_totalH = FBH;
+	if (!js) { snprintf(g_art_msg, sizeof g_art_msg, "%s", LX("网络错误", "Network error")); state = ST_ART_VIEW; return; }
+	if (jnum(js, "code", 0) != 0) {
+		t = jstr(js, "message", 0);
+		snprintf(g_art_msg, sizeof g_art_msg, "%s(%lld)", t ? t : "failed", jnum(js, "code", 0));
+		free(t); free(js); state = ST_ART_VIEW; return;
+	}
+	{
+		const char *dt = strstr(js, "\"data\":{");
+		dt = dt ? strchr(dt, '{') : NULL;
+		if (!dt) { snprintf(g_art_msg, sizeof g_art_msg, "%s", LX("文章加载失败", "Failed to load article")); free(js); state = ST_ART_VIEW; return; }
+		{
+			const char *de = json_obj_end(dt);
+			int n = de > dt ? (int)(de - dt) : 0;
+			char *ob = n > 0 ? malloc((size_t)n + 1) : NULL;
+			if (ob) {
+				const char *au;
+				memcpy(ob, dt, (size_t)n); ob[n] = 0;
+				t = jstr(ob, "title", 0); if (t) { strip_html(t); snprintf(g_art_title, sizeof g_art_title, "%s", t); free(t); }
+				au = strstr(ob, "\"author\":{");
+				if (au) { t = jstr(au, "name", 0); if (t) { snprintf(g_art_author, sizeof g_art_author, "%s", t); free(t); } }
+				{
+					char *content = jstr(ob, "content", 0);
+					if (content) { art_html_text(content, &g_art_body); free(content); }
+				}
+				{
+					long long view = 0, like = 0;
+					const char *sb = strstr(ob, "\"stats\":{");
+					if (sb) { view = jnum(sb, "view", 0); like = jnum(sb, "like", 0); }
+					if (like > 0) snprintf(g_art_meta, sizeof g_art_meta, "%s  %s %lld  %s %lld", g_art_author, LX("赞", "Likes"), like, LX("浏览", "Views"), view);
+					else snprintf(g_art_meta, sizeof g_art_meta, "%s  %s %lld", g_art_author, LX("浏览", "Views"), view);
+				}
+				free(ob);
+			}
+		}
+	}
+	free(js);
+	if (!g_art_body || !g_art_body[0]) snprintf(g_art_msg, sizeof g_art_msg, "%s", LX("文章内容为空或加载失败", "Empty or failed to load"));
+	art_layout_body();
+	g_art_view_totalH = 148 + g_art_nlines * 22;
+	state = ST_ART_VIEW;
+#ifdef PLAT_ANDROID
+	g_dirty = 1;
+#endif
+}
+
+static void draw_art_list(void)
+{
+	int i, y;
+	fill(0, 0, FBW, FBH, C_BG);
+	fill(0, 0, FBW, 44, C_TOP); fill(0, 0, FBW, 2, C_ACC); fill(0, 0, 56, 44, C_CARD);
+	text(18, 14, "<", C_FG, 2);
+	{
+		char tb[64]; snprintf(tb, sizeof tb, LX("专栏文章 (%d)", "Articles (%d)"), g_art_n);
+		text(68, 14, tb, C_FG, 1);
+	}
+	if (g_art_msg[0]) { text(20, 100, g_art_msg, C_DIM, 1); g_art_totalH = 0; return; }
+	g_art_totalH = g_art_n * 96;
+	y = 48 - g_art_scroll;
+	for (i = 0; i < g_art_n; i++, y += 96) {
+		char cut[120], sub[180];
+		if (y + 96 < 44 || y > FBH) continue;
+		fill(10, y + 3, FBW - 20, 90, C_CARD);
+		utf8_snip(g_art[i].title, cut, 62);
+		text(20, y + 10, cut, C_FG, 1);
+		utf8_snip(g_art[i].author[0] ? g_art[i].author : " ", cut, 40);
+		text(20, y + 34, cut, C_ACC, 1);
+		utf8_snip(g_art[i].summary[0] ? g_art[i].summary : " ", sub, 64);
+		text(20, y + 58, sub, C_DIM, 1);
+	}
+}
+
+static void draw_art_view(void)
+{
+	int y0 = 148, i;
+	fill(0, 0, FBW, FBH, C_BG);
+	fill(0, 0, FBW, 44, C_TOP); fill(0, 0, FBW, 2, C_ACC); fill(0, 0, 56, 44, C_CARD);
+	text(18, 14, "<", C_FG, 2);
+	text(68, 14, LX("专栏文章", "Article"), C_FG, 1);
+	if (g_art_msg[0]) { text(20, 100, g_art_msg, C_DIM, 1); return; }
+	text_wrap(14, 54, FBW - 28, g_art_title, C_FG, 2, 2);
+	if (g_art_meta[0]) { char cut[100]; utf8_snip(g_art_meta, cut, 80); text(14, 118, cut, C_DIM, 1); }
+	fill(14, 138, FBW - 28, 1, C_SEL);
+	{
+		int max = g_art_view_totalH - FBH; if (max < 0) max = 0;
+		if (g_art_view_scroll > max) g_art_view_scroll = max;
+	}
+	for (i = 0; i < g_art_nlines; i++) {
+		int y = y0 + i * 22 - g_art_view_scroll;
+		if (y < y0) continue;
+		if (y > FBH - 16) break;
+		text(14, y, g_art_lines[i], C_FG, 1);
+	}
 }
 
 /* ---------------- live rooms (list / search / entry) ---------------- */
@@ -14193,6 +14895,10 @@ static void render(void)
 	if (state == ST_REGION) draw_region();
 	if (state == ST_PGC_HOME) draw_pgc_home();
 	if (state == ST_PGC_DETAIL) draw_pgc_detail();
+	if (state == ST_ART_LIST) draw_art_list();
+	if (state == ST_ART_VIEW) draw_art_view();
+	if (state == ST_DYN_DETAIL) draw_dyn_detail();
+	if (state == ST_DYN_POST) draw_dyn_post();
 	if (state == ST_DYNAMIC) draw_dynamic();
 	if (state == ST_MSG) draw_msg();
 	if (state == ST_MINE) draw_mine();
@@ -14330,21 +15036,7 @@ static void tap(int sx, int sy)
 		}
 		return;
 	}
-	if (state == ST_DYNAMIC) {
-		if (sy < 44) { if (sx < 60) { mine_back(); } return; }
-		if (sy >= 48 && g_dyn_n > 0) {
-			int i = (sy - 48 + g_dyn_scroll) / 96;
-			if (i >= 0 && i < g_dyn_n && g_dyn[i].is_video) {
-				Item hit;
-				memset(&hit, 0, sizeof hit);
-				snprintf(hit.bvid, sizeof hit.bvid, "%s", g_dyn[i].bvid);
-				snprintf(hit.title, sizeof hit.title, "%s", g_dyn[i].title[0] ? g_dyn[i].title : g_dyn[i].text);
-				snprintf(hit.owner, sizeof hit.owner, "%s", g_dyn[i].author);
-				detail_open(&hit);
-			}
-		}
-		return;
-	}
+	if (state == ST_DYNAMIC || state == ST_DYN_DETAIL || state == ST_DYN_POST) { dyn_tap(sx, sy); return; }
 	if (state == ST_MSG) {
 		if (sy < 44) { if (sx < 60) { mine_back(); } return; }
 		if (sy >= 48 && sy < 84) { int tw3 = (FBW - 16 - 12) / 3, tb = (sx - 8) / (tw3 + 6); if (sx >= 8 && tb >= 0 && tb < 3 && (sx - 8) % (tw3 + 6) < tw3) { g_msg_tab = tb; msg_fetch(); } return; }
@@ -14420,12 +15112,13 @@ static void tap(int sx, int sy)
 		}
 		if (sy < TOPH) {
 			if (!query[0] && (g_page_mode == 0 || g_page_mode == 2 || g_page_mode == 3 || g_page_mode == 4 || g_page_mode == 5) && sy >= 44 && sy < 84) {
-				if (sx >= 8 && sx < 54) { do_recommend(); return; }
-				if (sx >= 58 && sx < 104) { do_popular(); return; }
-				if (sx >= 108 && sx < 154) { do_ranking(); return; }
-				if (sx >= 158 && sx < 204) { do_live_list(); return; }
-				if (sx >= 208 && sx < 254) { reg_open(); return; }
-				if (sx >= 258 && sx < 304) { pgc_open_home(); return; }
+				if (sx >= 6 && sx < 46) { do_recommend(); return; }
+				if (sx >= 50 && sx < 90) { do_popular(); return; }
+				if (sx >= 94 && sx < 134) { do_ranking(); return; }
+				if (sx >= 138 && sx < 178) { do_live_list(); return; }
+				if (sx >= 182 && sx < 222) { reg_open(); return; }
+				if (sx >= 226 && sx < 266) { pgc_open_home(); return; }
+				if (sx >= 270 && sx < 310) { art_open_list(); return; }
 			}
 			if (sy < 44 && sx < 46) {
 				if (g_page_mode == 7) { state = ST_DETAIL; return; }
@@ -14444,6 +15137,18 @@ static void tap(int sx, int sy)
 				else detail_open(&items[idx]);
 			}
 		}
+		return;
+	}
+	if (state == ST_ART_LIST) {
+		if (sy < 44) { if (sx < 60) state = ST_LIST; return; }
+		if (sy >= 48 && g_art_n > 0) {
+			int i = (sy - 48 + g_art_scroll) / 96;
+			if (i >= 0 && i < g_art_n) art_open_view(g_art[i].id);
+		}
+		return;
+	}
+	if (state == ST_ART_VIEW) {
+		if (sy < 44) { if (sx < 60) state = g_art_view_back ? g_art_view_back : ST_ART_LIST; return; }
 		return;
 	}
 	if (state == ST_PGC_HOME) {
@@ -14617,6 +15322,14 @@ static void ui_swipe(int dy)
 		return;
 	}
 #endif
+	if (state == ST_ART_LIST) {
+		int max = g_art_totalH - (FBH - 48); if (max < 0) max = 0;
+		g_art_scroll -= dy; if (g_art_scroll < 0) g_art_scroll = 0; if (g_art_scroll > max) g_art_scroll = max; return;
+	}
+	if (state == ST_ART_VIEW) {
+		int max = g_art_view_totalH - FBH; if (max < 0) max = 0;
+		g_art_view_scroll -= dy; if (g_art_view_scroll < 0) g_art_view_scroll = 0; if (g_art_view_scroll > max) g_art_view_scroll = max; return;
+	}
 	if (state == ST_PGC_DETAIL) {
 		int max = g_pep_totalH - FBH;
 		if (max < 0) max = 0;

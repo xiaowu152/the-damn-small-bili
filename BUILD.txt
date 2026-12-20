@@ -620,3 +620,12 @@ APK 836192 B MD5 0911820e9e5f4169201c0b953e945f02 SHA256 61fb00fc48acf267eff71e1
 Windows 901376 B MD5 6a6dfed9978be5caef49f68cb94b674e SHA256 2a8b7422c2ba124bd98d98648a5aea43c6ebf15937ef8cf5916ff28981d78af7
 安装器 545416 B MD5 fa8ce86ac87227f803c453ab80f85919 SHA256 d709a1fc35023c5376600ddb33dce4dd358773564776c6d3a8f9a6bb35492087
 APK 844384 B MD5 038df733f2a6d3ca7414406ddd6ad8ac SHA256 f99e5e85f0540de98d9c05bd1b8fdb7fab98028c6fdbf585dc2db0da7fcb03f0
+
+gui-43
+  - 首页新增「专栏」tab：专栏热榜列表（article/rank/list?cid=2，最多 60 条）
+  - 专栏正文阅读：article/view 拉取 HTML，转纯文本自动换行，支持 22px 行高滚动/拖动
+  - 关注动态升级：文本/图文/专栏动态详情页，显示点赞/转发/评论数
+  - 动态点赞：/x/dynamic/feed/dyn/thumb（需登录 csrf），本地计数同步列表与详情
+  - 动态转发：/x/dynamic/feed/create/dyn（scene=4，web_repost_src），一键转发
+  - 动态发布：/x/dynamic/feed/create/dyn（scene=2，纯文本）；Windows 复用评论输入框，Android 暂提示未接输入法
+  - 从动态详情可进入专栏正文并从正文返回动态详情
