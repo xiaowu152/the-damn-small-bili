@@ -1683,6 +1683,43 @@ static unsigned char *win_http_ua(const char *url, const char *extra_hdr, size_t
 	if (outlen) *outlen = n;
 	return buf;
 }
+static unsigned char *win_http_ua_to(const char *url, const char *extra_hdr, size_t *outlen, const char *ua, DWORD timeout_ms)
+{
+	HINTERNET hi, hu; unsigned char *buf = NULL, tmp[8192];
+	size_t cap = 0, n = 0; DWORD got = 0;
+	ULONGLONG t0 = GetTickCount64();
+	DWORD to = timeout_ms;
+	int timed_out = 0;
+	{ if (on_ui()) g_net_block++; }
+	hi = InternetOpenA(ua ? ua : UA_M, INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+	if (!hi) { g_http_last_err = (int)GetLastError(); { if (on_ui()) g_net_block--; } return NULL; }
+	InternetSetOptionA(hi, INTERNET_OPTION_CONNECT_TIMEOUT, &to, sizeof to);
+	InternetSetOptionA(hi, INTERNET_OPTION_SEND_TIMEOUT, &to, sizeof to);
+	InternetSetOptionA(hi, INTERNET_OPTION_RECEIVE_TIMEOUT, &to, sizeof to);
+	ui_pump();
+	hu = InternetOpenUrlA(hi, url, extra_hdr, extra_hdr ? (DWORD)strlen(extra_hdr) : 0,
+			      INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, 0);
+	if (!hu) { g_http_last_err = (int)GetLastError(); InternetCloseHandle(hi); { if (on_ui()) g_net_block--; } return NULL; }
+	InternetSetOptionA(hu, INTERNET_OPTION_CONNECT_TIMEOUT, &to, sizeof to);
+	InternetSetOptionA(hu, INTERNET_OPTION_SEND_TIMEOUT, &to, sizeof to);
+	InternetSetOptionA(hu, INTERNET_OPTION_RECEIVE_TIMEOUT, &to, sizeof to);
+	g_http_last_err = 0;
+	for (;;) {
+		ui_pump();
+		if (GetTickCount64() - t0 >= (ULONGLONG)timeout_ms) { timed_out = 1; break; }
+		if (!InternetReadFile(hu, tmp, (DWORD)sizeof(tmp), &got) || got == 0) break;
+		if (n + got + 1 > cap) { size_t nc = cap ? cap * 2 : 65536; while (nc < n + got + 1) nc *= 2; buf = realloc(buf, nc); if (!buf) break; cap = nc; }
+		memcpy(buf + n, tmp, got); n += got;
+	}
+	if (GetTickCount64() - t0 >= (ULONGLONG)timeout_ms) timed_out = 1;
+	InternetCloseHandle(hu);
+	InternetCloseHandle(hi);
+	{ if (on_ui()) g_net_block--; }
+	if (timed_out || !buf) { if (timed_out) g_http_last_err = 12002; free(buf); return NULL; }
+	buf[n] = 0;
+	if (outlen) *outlen = n;
+	return buf;
+}
 static unsigned char *win_http(const char *url, const char *extra_hdr, size_t *outlen)
 {
 	return win_http_ua(url, extra_hdr, outlen, UA_M);
@@ -12782,6 +12819,8 @@ static char g_upd_tag[80], g_upd_name[140], g_upd_asset[160], g_upd_url[900], g_
 static unsigned long long g_upd_size, g_upd_time;
 static int g_upd_ready;
 static int g_upd_scroll, g_upd_nlines, g_upd_test, g_upd_test_open;
+static const char *const g_gh_proxy_urls[2] = { "https://gh-proxy.org/", "https://gh-proxy.com/" };
+static int g_upd_proxy_idx;
 #define UPD_NOTES_Y 282
 #define UPD_NOTES_W 1380
 #define UPD_LINE_H 22
@@ -12939,10 +12978,50 @@ static void update_check(void)
 	g_upd_ready = 0; g_upd_tag[0] = g_upd_name[0] = g_upd_asset[0] = g_upd_url[0] = g_upd_body[0] = g_upd_msg[0] = 0;
 	g_upd_size = 0; g_upd_time = 0;
 	g_upd_scroll = 0; g_upd_nlines = 0; g_upd_test = 0; g_upd_test_open = 0;
+	g_upd_proxy_idx = -1;
 	show_loading(LX("正在检查 GitHub 更新...", "Checking GitHub update..."));
-	snprintf(url, sizeof url, "https://api.github.com/repos/xiaowu152/the-damn-small-bili/releases/latest?t=%lu", (unsigned long)time(NULL));
-	raw = win_http(url, "Accept: application/vnd.github+json\r\nUser-Agent: the-damn-small-bili\r\nCache-Control: no-cache\r\nPragma: no-cache\r\n", &n);
-	if (!raw) { snprintf(g_upd_msg, sizeof g_upd_msg, "%s", LX("连不上 GitHub，检查网络后再试", "Cannot reach GitHub. Try again later.")); state = ST_UPDATE; return; }
+	{
+		char orig[512], full[700];
+		char zhdr[] = "Accept: application/vnd.github+json\r\nUser-Agent: the-damn-small-bili\r\nCache-Control: no-cache\r\nPragma: no-cache\r\n";
+		int is_cn = 0, used_proxy = -1, timed_out = 0;
+		ULONGLONG deadline = GetTickCount64() + 5000ULL;
+		/* lightweight geo check via Bilibili (reachable in mainland), max 1.1s */
+		{
+			size_t zn = 0;
+			unsigned char *z = win_http_ua_to("https://api.bilibili.com/x/web-interface/zone",
+				"User-Agent: the-damn-small-bili\r\n", &zn, UA_D, 1100);
+			if (z) {
+				const char *zs = (const char *)z;
+				if (strstr(zs, "\"country_code\":86") || strstr(zs, "\"country\":\"中国\"")) is_cn = 1;
+				free(z);
+			}
+		}
+		snprintf(orig, sizeof orig, "https://api.github.com/repos/xiaowu152/the-damn-small-bili/releases/latest?t=%lu", (unsigned long)time(NULL));
+		for (int attempt = 0; attempt < 3 && !raw; attempt++) {
+			ULONGLONG now = GetTickCount64();
+			DWORD rem;
+			int use = -1;
+			if (now >= deadline) { timed_out = 1; break; }
+			if (is_cn) use = attempt == 0 ? 0 : (attempt == 1 ? 1 : -1);
+			else use = attempt == 0 ? -1 : (attempt == 1 ? 0 : 1);
+			rem = (DWORD)(deadline - now);
+			if (attempt < 2 && rem > 2000) rem = 2000;
+			if (use >= 0) snprintf(full, sizeof full, "%s%s", g_gh_proxy_urls[use], orig);
+			else snprintf(full, sizeof full, "%s", orig);
+			raw = win_http_ua_to(full, zhdr, &n, UA_M, rem);
+			if (raw && !strstr((char *)raw, "\"tag_name\"")) {
+				/* proxy returned an error page; try next path */
+				free(raw); raw = NULL;
+				continue;
+			}
+			if (raw) used_proxy = use;
+		}
+		if (!raw) {
+			snprintf(g_upd_msg, sizeof g_upd_msg, "%s", timed_out ? LX("连接超时（5 秒），检查网络后再试", "Timed out after 5 seconds. Check network and retry.") : LX("连不上 GitHub，检查网络后再试", "Cannot reach GitHub. Try again later."));
+			state = ST_UPDATE; return;
+		}
+		g_upd_proxy_idx = used_proxy >= 0 ? used_proxy : (is_cn ? 0 : -1);
+	}
 	js = (char *)raw;
 	{
 		long long ghcode = jnum(js, "code", 0);
@@ -13012,6 +13091,11 @@ static void update_check(void)
 	if (!g_upd_asset[0] || !g_upd_url[0]) {
 		snprintf(g_upd_msg, sizeof g_upd_msg, LX("GitHub 最新版本没有上传 Windows 的 .exe 安装包，所以不更新。", "Latest GitHub release has no Windows .exe asset. Nothing to update."));
 		free(js); state = ST_UPDATE; return;
+	}
+	if (g_upd_proxy_idx >= 0 && !strncmp(g_upd_url, "https://github.com/", 19)) {
+		char pu[1000];
+		snprintf(pu, sizeof pu, "%s%s", g_gh_proxy_urls[g_upd_proxy_idx], g_upd_url);
+		snprintf(g_upd_url, sizeof g_upd_url, "%s", pu);
 	}
 	if (!GetModuleFileNameA(NULL, exe, MAX_PATH)) exe[0] = 0;
 	{
