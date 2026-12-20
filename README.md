@@ -1,4 +1,10 @@
-# the-damn-small-bili（该死的小哔哩）
+# TDSB · the-damn-small-bili（该死的小哔哩）
+
+**TDSB = the-damn-small-bili = 该死的小哔哩。**
+
+[官网 / 项目主页](https://xiaowu152.github.io/the-damn-small-bili/) · [下载最新版](https://github.com/xiaowu152/the-damn-small-bili/releases/latest) · MIT 开源
+
+搜索关键词：TDSB、the-damn-small-bili、该死的小哔哩、小哔哩、bilibili 客户端、第三方哔哩哔哩客户端、Windows 7、Win32、C 语言、极简客户端。
 
 **非官方第三方客户端：与哔哩哔哩（bilibili）App、哔哩哔哩站长徐逸（Bishi）、以及哔哩哔哩现在的运营主体上海幻电信息科技有限公司（及其关联公司）没有任何关系，未获其授权、认可或合作。**
 

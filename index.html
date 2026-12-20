@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TDSB — the-damn-small-bili（该死的小哔哩）：极简第三方 bilibili 客户端</title>
+<meta name="description" content="TDSB（the-damn-small-bili / 该死的小哔哩）是一个用 C 写的极简第三方 bilibili 客户端：Windows 7+ 单 exe 仅约 850 KB，支持推荐、热门、直播、弹幕、6 语言、在线更新，MIT 开源。">
+<meta name="keywords" content="TDSB, the-damn-small-bili, 该死的小哔哩, 小哔哩, bilibili 客户端, 第三方哔哩哔哩客户端, Windows 7, Win32, C 语言, 极简客户端, 开源">
+<meta name="author" content="xiaowu152">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://xiaowu152.github.io/the-damn-small-bili/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TDSB">
+<meta property="og:title" content="TDSB — the-damn-small-bili（该死的小哔哩）">
+<meta property="og:description" content="用 C 写的极简第三方 bilibili 客户端，Windows 7+ 单 exe 约 850 KB，MIT 开源。">
+<meta property="og:url" content="https://xiaowu152.github.io/the-damn-small-bili/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="TDSB — the-damn-small-bili（该死的小哔哩）">
+<meta name="twitter:description" content="用 C 写的极简第三方 bilibili 客户端，Windows 7+ 单 exe 约 850 KB，MIT 开源。">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "TDSB",
+  "alternateName": ["the-damn-small-bili", "该死的小哔哩", "小哔哩"],
+  "url": "https://xiaowu152.github.io/the-damn-small-bili/",
+  "description": "TDSB（the-damn-small-bili / 该死的小哔哩）是一个用 C 写的极简第三方 bilibili 客户端，支持 Windows 7+，单 exe 约 850 KB，MIT 开源。",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "Windows 7, Windows 8, Windows 10, Windows 11, Android",
+  "softwareVersion": "gui-22",
+  "fileSize": "850KB",
+  "license": "https://opensource.org/licenses/MIT",
+  "inLanguage": ["zh-CN", "zh-TW", "en", "ja", "ko"],
+  "author": {"@type": "Person", "name": "xiaowu152", "url": "https://github.com/xiaowu152"},
+  "codeRepository": "https://github.com/xiaowu152/the-damn-small-bili",
+  "downloadUrl": "https://github.com/xiaowu152/the-damn-small-bili/releases/latest",
+  "sameAs": ["https://github.com/xiaowu152/the-damn-small-bili"]
+}
+</script>
+<style>
+  :root{--bg:#030711;--panel:#0a1420;--line:#1c3a50;--cyan:#27d6ff;--pink:#ff5c9a;--green:#5ee29a;--amber:#ffb454;--fg:#e9f4fb;--dim:#86a4b8;--mono:"JetBrains Mono","Cascadia Mono",Consolas,"Liberation Mono","Courier New",monospace;--sans:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;}
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{margin:0;background:radial-gradient(900px 500px at 75% 0%,rgba(39,214,255,.14),transparent 60%),radial-gradient(700px 500px at 10% 35%,rgba(255,92,154,.08),transparent 60%),var(--bg);color:var(--fg);font-family:var(--sans);line-height:1.65;}
+  a{color:var(--cyan);text-decoration:none;}
+  a:hover{text-decoration:underline;}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 22px;}
+  header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:22px 0;}
+  .brand{display:flex;align-items:center;gap:12px;font-family:var(--mono);font-weight:800;letter-spacing:.04em;color:#fff;}
+  .brand svg{width:34px;height:34px;}
+  nav{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;font-family:var(--mono);}
+  nav a{color:#9bb8ca;}
+  nav a:hover{color:#fff;}
+  .hero{padding:56px 0 40px;display:grid;grid-template-columns:1.15fr .85fr;gap:36px;align-items:center;}
+  .kicker{font-family:var(--mono);font-size:14px;color:#4f829e;letter-spacing:.12em;margin-bottom:10px;}
+  h1{font-family:var(--mono);font-size:clamp(36px,5.4vw,64px);line-height:1.08;margin:0 0 14px;color:#fff;}
+  h1 span{color:var(--cyan);text-shadow:0 0 30px rgba(39,214,255,.35);}
+  .subtitle{font-size:clamp(17px,2vw,22px);color:#c4d9e7;margin:0 0 12px;}
+  .lead{color:var(--dim);max-width:58ch;margin:0 0 24px;}
+  .cta{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:18px;}
+  .btn{display:inline-flex;align-items:center;gap:8px;padding:12px 18px;border-radius:10px;font-weight:700;font-size:15px;border:1px solid var(--line);color:#e9f6ff;background:#0b1a28;font-family:var(--mono);}
+  .btn:hover{text-decoration:none;border-color:var(--cyan);box-shadow:0 0 20px rgba(39,214,255,.16);}
+  .btn.primary{background:rgba(39,214,255,.16);border-color:rgba(39,214,255,.65);color:#9eeeff;}
+  .badges{display:flex;gap:8px;flex-wrap:wrap;font-family:var(--mono);font-size:12px;color:#8fb2c7;}
+  .badge{padding:4px 10px;border:1px solid #1f4057;border-radius:99px;background:rgba(9,23,36,.7);}
+  .window{background:#07111c;border:1px solid #24516b;border-radius:14px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.55),0 0 60px rgba(39,214,255,.08);}
+  .bar{height:30px;background:#0c1a27;border-bottom:1px solid #18364a;display:flex;align-items:center;gap:6px;padding:0 12px;}
+  .bar i{width:8px;height:8px;border-radius:50%;display:block;}
+  .bar i:nth-child(1){background:#ff5f57}.bar i:nth-child(2){background:#febc2e}.bar i:nth-child(3){background:#28c840}
+  .winbody{padding:16px;}
+  .searchrow{display:flex;gap:6px;margin-bottom:12px;}
+  .searchrow div:first-child{flex:1;height:30px;border:1px solid #214558;border-radius:5px;background:#0d1b28;color:#557a92;font-family:var(--mono);font-size:12px;display:flex;align-items:center;padding:0 10px;}
+  .searchrow div:last-child{width:36px;height:30px;border-radius:5px;background:var(--cyan);color:#031018;font-family:var(--mono);font-size:11px;font-weight:800;display:grid;place-items:center;}
+  .tabs{display:flex;gap:20px;font-size:13px;border-bottom:1px solid #1d3a4d;padding-bottom:8px;margin-bottom:12px;color:#86a4b7;}
+  .tabs b{color:var(--cyan);}
+  .row{display:flex;gap:12px;align-items:center;padding:8px;border:1px solid #173246;border-radius:7px;margin-bottom:8px;background:rgba(13,28,42,.7);}
+  .row:first-of-type{border-color:#2a7fa0;background:rgba(39,214,255,.09);}
+  .thumb{width:78px;height:46px;border-radius:4px;flex:none;}
+  .lines{flex:1;}
+  .lines i{display:block;height:8px;border-radius:4px;background:#9fc3d7;opacity:.9;margin-bottom:6px;}
+  .lines i:nth-child(2){width:72%;background:#5c8198;height:6px;margin-bottom:0;}
+  section{padding:34px 0;border-top:1px solid rgba(28,58,80,.55);}
+  h2{font-size:clamp(22px,3vw,30px);margin:0 0 8px;}
+  .sec-note{color:var(--dim);margin:0 0 22px;font-size:15px;}
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;}
+  .card{background:linear-gradient(180deg,rgba(11,26,40,.92),rgba(7,16,27,.92));border:1px solid var(--line);border-radius:12px;padding:18px;}
+  .card .ico{font-family:var(--mono);color:var(--cyan);font-size:13px;margin-bottom:8px;display:block;letter-spacing:.08em;}
+  .card h3{font-size:17px;margin:0 0 6px;}
+  .card p{font-size:14px;color:var(--dim);margin:0;}
+  .downloads{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;}
+  .dl{display:block;border:1px solid var(--line);border-radius:12px;padding:18px;background:#08131f;color:var(--fg);}
+  .dl:hover{text-decoration:none;border-color:var(--cyan);box-shadow:0 0 22px rgba(39,214,255,.14);}
+  .dl b{display:block;font-family:var(--mono);font-size:14px;color:#9eeeff;margin-bottom:4px;word-break:break-all;}
+  .dl span{font-size:13px;color:var(--dim);}
+  .faq{display:grid;gap:12px;}
+  details{border:1px solid var(--line);border-radius:10px;padding:14px 16px;background:rgba(8,19,31,.7);}
+  summary{cursor:pointer;font-weight:700;font-size:16px;}
+  details p{color:var(--dim);font-size:14px;margin:10px 0 0;}
+  footer{padding:28px 0 46px;color:#5f7d92;font-size:13px;border-top:1px solid rgba(28,58,80,.55);}
+  .disclaimer{background:rgba(255,180,84,.06);border:1px solid rgba(255,180,84,.22);border-radius:10px;padding:12px 16px;color:#b8a07d;font-size:13px;margin-bottom:16px;}
+  @media (max-width:820px){.hero{grid-template-columns:1fr;padding-top:26px}.grid,.downloads{grid-template-columns:1fr 1fr}}
+  @media (max-width:540px){.grid,.downloads{grid-template-columns:1fr}nav{gap:12px}.hero{padding-bottom:20px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="brand" href="./" aria-label="TDSB 首页">
+      <svg viewBox="0 0 48 48" fill="none" aria-hidden="true"><rect x="4" y="7" width="40" height="29" rx="6" stroke="#27d6ff" stroke-width="3" fill="#07131f"/><path d="M20 15l13 6.5L20 28z" fill="#ff5c9a"/><rect x="13" y="39" width="22" height="4" rx="2" fill="#27d6ff"/><rect x="21" y="36" width="6" height="5" fill="#27d6ff"/></svg>
+      <span>TDSB</span>
+    </a>
+    <nav>
+      <a href="#features">功能</a>
+      <a href="#download">下载</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/xiaowu152/the-damn-small-bili" rel="noopener">GitHub 仓库</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero" style="border-top:0;padding-top:44px;">
+      <div>
+        <div class="kicker">TDSB = the-damn-small-bili = 该死的小哔哩</div>
+        <h1>TDSB<br><span>the-damn-small-bili</span></h1>
+        <p class="subtitle">该死的小哔哩 —— 一个用 C 写的极简第三方 bilibili 客户端</p>
+        <p class="lead">Windows 7+ 能用，单 exe 静态编译，约 850 KB，没有 Electron，没有 node_modules。推荐、热门、直播、弹幕、评论、6 语言界面都在里面，MIT 开源。</p>
+        <div class="cta">
+          <a class="btn primary" href="https://github.com/xiaowu152/the-damn-small-bili/releases/latest" rel="noopener">↓ 下载最新版</a>
+          <a class="btn" href="https://github.com/xiaowu152/the-damn-small-bili" rel="noopener">查看源码</a>
+        </div>
+        <div class="badges">
+          <span class="badge">Windows 7+</span>
+          <span class="badge">850 KB exe</span>
+          <span class="badge">1 × gui.c</span>
+          <span class="badge">MIT</span>
+          <span class="badge">gui-22</span>
+        </div>
+      </div>
+      <div class="window" aria-hidden="true">
+        <div class="bar"><i></i><i></i><i></i></div>
+        <div class="winbody">
+          <div class="searchrow"><div>search...</div><div>GO</div></div>
+          <div class="tabs"><b>推荐</b><span>热门</span><span>直播</span><span>设置</span></div>
+          <div class="row"><div class="thumb" style="background:linear-gradient(135deg,#1f6feb,#27d6ff)"></div><div class="lines"><i></i><i></i></div></div>
+          <div class="row"><div class="thumb" style="background:linear-gradient(135deg,#7a3cff,#ff5c9a)"></div><div class="lines"><i></i><i></i></div></div>
+          <div class="row"><div class="thumb" style="background:linear-gradient(135deg,#0e7c66,#5ee29a)"></div><div class="lines"><i></i><i></i></div></div>
+          <div class="row"><div class="thumb" style="background:linear-gradient(135deg,#a3401f,#ffb454)"></div><div class="lines"><i></i><i></i></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <h2>为什么叫 TDSB？</h2>
+      <p class="sec-note">TDSB 是 <strong>the-damn-small-bili</strong> 的缩写，中文名是「该死的小哔哩」。</p>
+      <div class="grid">
+        <div class="card"><span class="ico">01 / SIZE</span><h3>真的小</h3><p>主程序约 850 KB，单个 exe 静态编译，丢进 U 盘就能跑，不用装运行库。</p></div>
+        <div class="card"><span class="ico">02 / OLD PC</span><h3>Windows 7 也能用</h3><p>Win32/GDI + WinINet，老笔记本不用升级系统也能刷推荐、看直播。</p></div>
+        <div class="card"><span class="ico">03 / C</span><h3>一个 C 文件</h3><p>核心逻辑集中在 gui.c，MIT 开源，自己改、自己编译都行。</p></div>
+        <div class="card"><span class="ico">04 / LIVE</span><h3>推荐 / 热门 / 直播</h3><p>首页推荐、热门、直播切换，弹幕滚动、评论、点赞投币收藏关注齐全。</p></div>
+        <div class="card"><span class="ico">05 / I18N</span><h3>6 语言界面</h3><p>简体中文、繁體中文（中國台灣 / 中國香港）、English、日本語、한국어。</p></div>
+        <div class="card"><span class="ico">06 / UPDATE</span><h3>在线更新</h3><p>直接从 GitHub Releases 检查版本并替换 exe，配置和缓存保留。</p></div>
+      </div>
+    </section>
+
+    <section id="download">
+      <h2>下载 TDSB</h2>
+      <p class="sec-note">推荐前往 <a href="https://github.com/xiaowu152/the-damn-small-bili/releases/latest" rel="noopener">GitHub Releases</a> 获取最新版本。</p>
+      <div class="downloads">
+        <a class="dl" href="https://github.com/xiaowu152/the-damn-small-bili/releases/latest" rel="noopener"><b>the-damn-small-bili-setup-gui-22.exe</b><span>Windows 安装器（推荐，NSIS，自签证书 xiaowu152）</span></a>
+        <a class="dl" href="https://github.com/xiaowu152/the-damn-small-bili/releases/latest" rel="noopener"><b>the-damn-small-bili-win.exe</b><span>Windows 便携版单文件，约 850 KB</span></a>
+        <a class="dl" href="https://github.com/xiaowu152/the-damn-small-bili/releases/latest" rel="noopener"><b>the-damn-small-bili.apk</b><span>Android 版安装包</span></a>
+      </div>
+    </section>
+
+    <section id="faq">
+      <h2>常见问题</h2>
+      <div class="faq">
+        <details open><summary>TDSB 是什么？</summary><p>TDSB 是 the-damn-small-bili 的缩写，中文名「该死的小哔哩」，一个用 C 语言写的极简第三方哔哩哔哩客户端，Windows 7+ 单 exe 约 850 KB，MIT 开源。</p></details>
+        <details><summary>TDSB 和 bilibili 官方有关系吗？</summary><p>没有。TDSB 是非官方第三方客户端，与哔哩哔哩官方及其关联公司没有任何关系，未获授权、认可或合作。</p></details>
+        <details><summary>TDSB 源码在哪里？</summary><p>GitHub 仓库：<a href="https://github.com/xiaowu152/the-damn-small-bili" rel="noopener">xiaowu152/the-damn-small-bili</a>，许可证 MIT。</p></details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="disclaimer">非官方第三方客户端：与哔哩哔哩（bilibili）App、哔哩哔哩站长徐逸（Bishi）、以及哔哩哔哩现在的运营主体上海幻电信息科技有限公司（及其关联公司）没有任何关系，未获其授权、认可或合作。</div>
+    <div>TDSB · the-damn-small-bili（该死的小哔哩） · MIT License · <a href="https://github.com/xiaowu152/the-damn-small-bili" rel="noopener">github.com/xiaowu152/the-damn-small-bili</a></div>
+  </footer>
+</div>
+</body>
+</html>
