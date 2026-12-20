@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-28"
-#define APP_VER_W L"gui-28"
+#define APP_VER "gui-29"
+#define APP_VER_W L"gui-29"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -250,6 +250,8 @@ static int g_spd_typing; static char g_spd_buf[12];
 static volatile int g_spd_changed;
 static int g_spd_unlock;                  /* 0 = capped at 2x, 1 = up to 200x (settings toggle) */
 static int g_dl_qn = 64;                  /* download-only quality, independent of playback g_qn */
+static volatile int g_dl_conc = 2;         /* concurrent download workers: 1/2/4 */
+static int g_ply_actual_qn;               /* quality actually returned by playurl for the current stream */
 static int g_dm_typing; static char g_dm_toast[120]; static volatile int g_dm_redraw; static volatile long long g_ply_cur_ms;
 static void dm_submit(void); static void dm_cancel(void); static void dm_place(void); static void dm_focus(void);
 #ifndef PLAT_WIN
@@ -5895,10 +5897,17 @@ static DWORD WINAPI dl_worker(LPVOID pv);
 static void dl_kick(void)
 {
 #ifdef PLAT_WIN
-	if (InterlockedCompareExchange(&g_dl_started, 1, 0) == 0) {
-		HANDLE h = CreateThread(NULL, 0, dl_worker, NULL, 0, NULL);
-		if (h) CloseHandle(h);
-		else InterlockedExchange(&g_dl_started, 0);
+	int want = g_dl_conc;
+	if (want < 1) want = 1;
+	if (want > 4) want = 4;
+	for (;;) {
+		int cur = (int)InterlockedCompareExchange(&g_dl_started, 0, 0);
+		if (cur >= want) break;
+		if (InterlockedCompareExchange(&g_dl_started, cur + 1, cur) == cur) {
+			HANDLE h = CreateThread(NULL, 0, dl_worker, NULL, 0, NULL);
+			if (h) CloseHandle(h);
+			else { InterlockedDecrement(&g_dl_started); break; }
+		}
 	}
 #endif
 }
@@ -5910,11 +5919,12 @@ static int dl_resolve(const char *bvid, long long cid, int qn, char *url, size_t
 	char *v, *a = NULL, *u;
 	char diag[900];
 	long long oldcid = g_cur_cid;
-	int oldqn = g_qn, ok = 0;
+	int oldqn = g_qn, oldaq = g_ply_actual_qn, ok = 0;
 	snprintf(diag, sizeof diag, "%s", g_play_diag);
 	g_qn = qn;
 	v = play_urls(bvid, cid, &a);
 	g_qn = oldqn;
+	g_ply_actual_qn = oldaq;
 	g_cur_cid = oldcid;
 	if (g_play_diag[0] && !diag[0]) g_play_diag[0] = 0;
 	if (v && v[0]) {
@@ -5946,20 +5956,31 @@ static DWORD WINAPI dl_worker(LPVOID pv)
 		int failed = 0, rd_err = 0, errcode = 0, stopkind = 0, cur;
 		char hdr[1400];
 		if (g_quit) break;
+		{
+			int need = g_dl_conc;
+			if (need < 1) need = 1;
+			if (InterlockedCompareExchange(&g_dl_started, 0, 0) > need) {
+				InterlockedDecrement(&g_dl_started);
+				return 0;
+			}
+		}
 		dl_lock();
-		for (i = 0; i < MAXTASKS; i++) {
-			DlTask *t = &g_tasks[i];
-			if (!t->used) continue;
-			if (t->status == DL_CANCEL) {
-				DeleteFileA(t->part);
-				t->used = 0; t->active = 0;
-			} else if (t->status == DL_Q && pick < 0) pick = i;
+		{
+			int changed = 0;
+			for (i = 0; i < MAXTASKS; i++) {
+				DlTask *t = &g_tasks[i];
+				if (!t->used) continue;
+				if (t->status == DL_CANCEL) {
+					DeleteFileA(t->part);
+					t->used = 0; t->active = 0; changed = 1;
+				} else if (t->status == DL_Q && pick < 0) pick = i;
+			}
+			if (pick >= 0) {
+				DlTask *t = &g_tasks[pick];
+				t->status = DL_RUN; t->active = 1; t->err = 0; t->speed = 0; changed = 1;
+			}
+			if (changed) dl_save_locked();
 		}
-		if (pick >= 0) {
-			DlTask *t = &g_tasks[pick];
-			t->status = DL_RUN; t->active = 1; t->err = 0; t->speed = 0;
-		}
-		dl_save_locked();
 		if (pick >= 0) {
 			DlTask *t = &g_tasks[pick];
 			snprintf(url, sizeof url, "%s", t->url);
@@ -6016,7 +6037,7 @@ static DWORD WINAPI dl_worker(LPVOID pv)
 
 		last_tick = GetTickCount(); lastgot = have;
 		if (!failed && f) {
-			static unsigned char buf[32768];
+			unsigned char buf[32768];
 			for (;;) {
 				BOOL ok;
 				int changed = 0;
@@ -6551,6 +6572,10 @@ static char *parse_play_json(char *play, char **aurl_out)
 		char *a = NULL, *ap = strstr(play, "\"audio\":[");
 		if (ap) { ap = strstr(ap, "\"baseUrl\":\""); if (ap && ap - play < 200000) { const char *ae = ap + 11; while (*ae && *ae != '"') ae++; a = malloc((size_t)(ae - (ap + 11)) + 1); memcpy(a, ap + 11, (size_t)(ae - ap - 11)); a[ae - ap - 11] = 0; unesc(a); } }
 		if (aurl_out) *aurl_out = a; else free(a);
+		{
+			long long aq = jnum(play, "quality", 0);
+			if (aq > 0 && aq < 100000) g_ply_actual_qn = (int)aq;
+		}
 		return v;
 	}
 }
@@ -6561,6 +6586,7 @@ static char *play_urls(const char *bvid, long long cid_want, char **aurl_out)
 
 	if (aurl_out) *aurl_out = NULL;
 	g_play_diag[0] = 0;
+	g_ply_actual_qn = 0;
 	if (cid_want > 0) { cid = cid_want; view = NULL; }
 	else {
 		/* pagelist is the lighter endpoint and is not behind the anti-crawl page */
@@ -9414,7 +9440,27 @@ static void aud_stop(void)
 /* ---------------- player overlay (pause / seek / stop / quality) ---------------- */
 typedef struct { int paused, overlay, dragging, base_ok, want_stop, want_q, want_detail, seek_set, speed_changed, spdrag, press_shown; double dragp; ULONGLONG show_t; LONGLONG cur, dur, seek_to; } PlyUi;
 
-static const char *qn_label(int q) { return q >= 80 ? "1080P" : (q >= 64 ? "720P" : (q >= 32 ? "480P" : "360P")); }
+static const char *qn_label(int q)
+{
+	if (q >= 127) return "8K";
+	if (q >= 125) return "HDR";
+	if (q >= 120) return "4K";
+	if (q >= 116) return "1080P60";
+	if (q >= 112) return "1080P+";
+	if (q >= 80) return "1080P";
+	if (q >= 74) return "720P60";
+	if (q >= 64) return "720P";
+	if (q >= 32) return "480P";
+	return "360P";
+}
+
+static int next_play_qn(int cur)
+{
+	static const int qs[4] = { 16, 32, 64, 80 };
+	int i;
+	for (i = 0; i < 4; i++) if (qs[i] == cur) return qs[(i + 1) & 3];
+	return 16;
+}
 
 static int spd_x0(void) { return 62; }
 static int spd_x1(void) { return FBW - 136; }
@@ -9578,7 +9624,7 @@ static void ply_overlay(PlyUi *u)
 	{
 		char qb[40];
 		if (g_ply_local) snprintf(qb, sizeof qb, "%s", LX("本地播放", "Local playback"));
-		else snprintf(qb, sizeof qb, LX("清晰度 %s", "Quality %s"), qn_label(g_qn));
+		else snprintf(qb, sizeof qb, LX("清晰度 %s", "Quality %s"), qn_label(g_ply_actual_qn > 0 ? g_ply_actual_qn : g_qn));
 		text(1270 + (128 - text_w(qb, 1)) / 2, 766, qb, 0xffffff, 1);
 	}
 
@@ -9709,7 +9755,7 @@ static int ply_events(PlyUi *u)
 					g_speed = cyc[nx]; g_spd_changed = 1; u->show_t = now; dirty = 1;
 				}
 				else if (x >= 1270 && x < 1398) {
-					if (!g_ply_local) { g_qn = (g_qn >= 80) ? 16 : (g_qn >= 64 ? 80 : 64); u->want_q = 1; u->want_stop = 1; }
+					if (!g_ply_local) { g_qn = next_play_qn(g_qn); u->want_q = 1; u->want_stop = 1; }
 					u->show_t = now;
 				}
 				else { u->show_t = now; }
@@ -12746,7 +12792,7 @@ static void lang_save(int v)
 	const char *h = getenv("HOME");
 	if (h && *h) { snprintf(p, sizeof(p), "%s/.dmsbili.lang", h); f = fopen(p, "w"); }
 #endif
-	if (f) { fprintf(f, "%d %d %d %d %d\n", v, g_spd_unlock, g_home_hot, g_dm_show, g_dl_qn); fclose(f); }
+	if (f) { fprintf(f, "%d %d %d %d %d %d\n", v, g_spd_unlock, g_home_hot, g_dm_show, g_dl_qn, g_dl_conc); fclose(f); }
 }
 
 static int lang_load(void)
@@ -12761,7 +12807,7 @@ static int lang_load(void)
 	if (h && *h) { snprintf(p, sizeof(p), "%s/.dmsbili.lang", h); f = fopen(p, "r"); }
 #endif
 	if (f) {
-		int u = 0, hh = 0, dm = 1, dq = 64;
+		int u = 0, hh = 0, dm = 1, dq = 64, dc = 2;
 		if (fscanf(f, "%d", &v) != 1) v = -1;
 		if (fscanf(f, "%d", &u) == 1) g_spd_unlock = u ? 1 : 0;
 		if (fscanf(f, "%d", &hh) == 1) g_home_hot = hh ? 1 : 0;
@@ -12769,6 +12815,10 @@ static int lang_load(void)
 		if (fscanf(f, "%d", &dq) == 1) {
 			if (dq != 16 && dq != 32 && dq != 64 && dq != 80) dq = 64;
 			g_dl_qn = dq;
+		}
+		if (fscanf(f, "%d", &dc) == 1) {
+			if (dc != 1 && dc != 2 && dc != 4) dc = 2;
+			g_dl_conc = dc;
 		}
 		fclose(f);
 	}
@@ -12781,7 +12831,7 @@ static void open_lang_sheet(int with_close) { g_lang_sheet = 1; g_lang_close = w
 /* compact settings grid that always fits a 16:9 window (old vertical sheet overflowed and hid the Close button) */
 static void sheet_metrics(int *top, int *ph)
 {
-	int h = 48 + 3 * 46 + 6 + 2 * 46 + 6 + 40 + 14;
+	int h = 48 + 3 * 46 + 6 + 3 * 46 + 6 + 40 + 14;
 	if (h > FBH - 12) h = FBH - 12;
 	if (h < 80) h = 80;
 	*ph = h;
@@ -12812,7 +12862,7 @@ static void sheet_opt_rect(int i, int top, int *x, int *y, int *w, int *h)
 
 static void sheet_bottom_rect(int right, int top, int *x, int *y, int *w, int *h)
 {
-	int y0 = top + 46 + 3 * 46 + 6 + 2 * 46 + 6;
+	int y0 = top + 46 + 3 * 46 + 6 + 3 * 46 + 6;
 	if (!right) { sheet_cell(0, 0, 2, y0, x, y, w, h); return; }
 	if (!g_lang_close) { *x = 0; *y = 0; *w = 0; *h = 0; return; }
 	sheet_cell(0, 1, 2, y0, x, y, w, h);
@@ -12874,13 +12924,18 @@ static void draw_lang_sheet(void)
 		text(x + (w - tw) / 2, y + 12, LANG_NAMES[i], on ? C_ACC : C_FG, 1);
 	}
 	{
-		const char *labels[4];
+		const char *labels[6];
+		char lb4[64], lb5[64];
 		labels[0] = g_spd_unlock ? LX("200x倍速：开", "200x speed: ON") : LX("200x倍速：关（限2x）", "200x speed: OFF (2x max)");
 		labels[1] = g_home_hot ? LX("启动页：热门", "Start page: Hot") : LX("启动页：推荐", "Start page: For you");
 		labels[2] = g_dm_show ? LX("默认弹幕：开", "Danmaku: ON") : LX("默认弹幕：关", "Danmaku: OFF");
 		labels[3] = LX("检查在线更新", "Check update");
-		for (i = 0; i < 4; i++) {
-			int x, y, w, h, on = (i == 0) ? g_spd_unlock : (i == 1) ? g_home_hot : (i == 2) ? g_dm_show : 0, tw;
+		snprintf(lb4, sizeof lb4, LX("下载并发：%d", "Downloads at once: %d"), g_dl_conc);
+		labels[4] = lb4;
+		snprintf(lb5, sizeof lb5, LX("默认下载清晰度：%s", "Default download quality: %s"), qn_label(g_dl_qn));
+		labels[5] = lb5;
+		for (i = 0; i < 6; i++) {
+			int x, y, w, h, on = (i == 0) ? g_spd_unlock : (i == 1) ? g_home_hot : (i == 2) ? g_dm_show : (i == 4) ? (g_dl_conc > 1) : 0, tw;
 			sheet_opt_rect(i, top, &x, &y, &w, &h);
 			fill(x, y, w, h, on ? 0x14232b : C_CARD);
 			fill(x, y, 3, h, on ? C_ACC : C_SEL);
@@ -12919,7 +12974,7 @@ static int lang_sheet_tap(int sx, int sy)
 			return 1;
 		}
 	}
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < 6; i++) {
 		int x, y, w, h;
 		sheet_opt_rect(i, top, &x, &y, &w, &h);
 		if (sx >= x && sx < x + w && sy >= y && sy < y + h) {
@@ -12933,10 +12988,17 @@ static int lang_sheet_tap(int sx, int sy)
 			} else if (i == 2) {
 				g_dm_show = !g_dm_show;
 				lang_save(g_lang);
-			} else {
+			} else if (i == 3) {
 				g_upd_back = state;
 				g_lang_sheet = 0;
 				update_check();
+			} else if (i == 4) {
+				g_dl_conc = g_dl_conc == 1 ? 2 : (g_dl_conc == 2 ? 4 : 1);
+				lang_save(g_lang);
+				dl_kick();
+			} else if (i == 5) {
+				g_dl_qn = next_play_qn(g_dl_qn);
+				lang_save(g_lang);
 			}
 			return 1;
 		}

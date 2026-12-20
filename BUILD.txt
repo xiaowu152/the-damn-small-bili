@@ -500,3 +500,12 @@ Windows 与 Android 版本号同步 gui-28；Windows 双签 xiaowu152，APK 重�
 EXE 871,128 B MD5 a3aa85121393026e0fd34f61967abb5e SHA256 5f28c4dc3a177ad74edc6b9e0c531d4412e3c40d0cbb49b29011d4c65db95a50
 Setup 527,465 B MD5 b0956ccb052b112b7fd3ab60f4427e0a SHA256 ce496fcfecdb30b4f1ed49db84c17590f92459c00ff610cbe15c93f62660c57e
 APK 828,000 B MD5 2ecea055cf84c4ab804d42e5537057ef SHA256 d845eea22247f4e90ec29dac5c6489e8ff21cc289837ff82008201a5158563a8
+
+=== gui-29 (2026-12-20) ===
+画质修正：qn_label 按 B 站 qn 精确映射（360P/480P/720P/720P60/1080P/1080P+/1080P60/4K/HDR/8K），播放解析记录接口实际返回的 quality 并在播放控制层显示实际清晰度；播放底栏清晰度循环补上 480P（360P→480P→720P→1080P→360P）。
+下载并发：下载 worker 从单线程改为可配置并发（1/2/4，默认 2），任务领取/状态迁移继续受 dl_lock 保护，每个 worker 使用独立读缓冲；降低并发时空闲 worker 自动退出，提高并发时 dl_kick 补足线程；修复 CreateThread 失败时重试死循环。
+设置页扩充为 3×2 选项：在原有 200x 倍速/启动页/默认弹幕/检查更新基础上，新增「下载并发：1/2/4」与「默认下载清晰度：360P/480P/720P/1080P」，持久化到 dmsbili.lang（旧配置缺省并发 2、清晰度 720P）。
+Windows 与 Android 版本号同步 gui-29；Windows SHA1+嵌套 SHA256 双签 xiaowu152，APK 重编签名。
+EXE 872,664 B MD5 cce143fd0dea99edb1a199d15f61cdbe SHA256 cff97f8fe58238dce713f903ce0aa1a0eca1695561f57700aa11061ffa22616c
+Setup 527,860 B MD5 22b16722c4def5c35dd65c693129f998 SHA256 6024a061bdf14420b6548cb19b01007669b15ed6d7c9a2e054f0fe295d6c5ee3
+APK 828,000 B MD5 6049366727ad2c3b7f6fccfb276f1a0d SHA256 e28df49e145f62115cd84a6783e6dcc6d15d5c70513f4502b762ac3307837c39
