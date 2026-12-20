@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-31"
-#define APP_VER_W L"gui-31"
+#define APP_VER "gui-32"
+#define APP_VER_W L"gui-32"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -229,6 +229,12 @@ static unsigned u8next(const char **s)
 
 static unsigned char *FB;
 static int FBW, FBH, FBPP = 32, FBLN;
+static char g_sub_lines[4][300];
+static int g_sub_line_n, g_sub_y[4];
+static volatile int g_sub_active;
+#ifdef PLAT_WIN
+static void win_draw_subs(HDC dc, int ox, int oy, int dw, int dh);
+#endif
 static int g_quit;
 static int g_upd_back;
 
@@ -726,6 +732,9 @@ static void win_blit(HDC dc, HWND h)
 		else SetStretchBltMode(g_bdc, HALFTONE); /* smooth vector text when scaled */
 		SetBrushOrgEx(g_bdc, 0, 0, NULL);
 		StretchBlt(g_bdc, ox, oy, w, hh, g_memdc, 0, 0, FBW, FBH, SRCCOPY);
+#ifdef PLAT_WIN
+		if (state == ST_PLAY && g_sub_active) win_draw_subs(g_bdc, ox, oy, w, hh);
+#endif
 		BitBlt(dc, 0, 0, cw, ch, g_bdc, 0, 0, SRCCOPY);
 	}
 }
@@ -1467,6 +1476,49 @@ static int utf8_wide(const char *s, wchar_t *wb, int maxn)
 	}
 	wb[n] = 0;
 	return n;
+}
+static HFONT g_subfont;
+static int g_subfh;
+/* subtitles are rendered natively at window resolution (antialiased GDI + black
+   outline) so windowed scaling never drops glyph strokes and no black box is needed */
+static void win_draw_subs(HDC dc, int ox, int oy, int dw, int dh)
+{
+	int i, oldmode, px, lh;
+	HFONT oldf;
+	HBRUSH oldbb;
+	if (!g_sub_active || g_sub_line_n <= 0 || dh <= 0) return;
+	px = (int)(16.0 * dh / FBH + 0.5);
+	if (px < 10) px = 10;
+	if (!g_subfont || g_subfh != px) {
+		if (g_subfont) DeleteObject(g_subfont);
+		g_subfont = CreateFontW(-px, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei");
+		g_subfh = px;
+	}
+	if (!g_subfont) return;
+	lh = (int)(22.0 * dh / FBH + 0.5);
+	if (lh < px + 2) lh = px + 2;
+	oldmode = SetBkMode(dc, TRANSPARENT);
+	oldf = (HFONT)SelectObject(dc, g_subfont);
+	oldbb = (HBRUSH)SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+	{
+		static const int off[12][2] = { {-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,-1},{-1,1},{1,1},{-2,0},{2,0},{0,2},{0,-2} };
+		for (i = 0; i < g_sub_line_n && i < 4; i++) {
+			wchar_t wb[400];
+			SIZE sz;
+			int n = utf8_wide(g_sub_lines[i], wb, 400), x, y, k;
+			if (n <= 0) continue;
+			GetTextExtentPoint32W(dc, wb, n, &sz);
+			x = ox + (dw - sz.cx) / 2;
+			y = oy + (int)((double)g_sub_y[i] * (double)dh / (double)FBH + 0.5);
+			SetTextColor(dc, RGB(0, 0, 0));
+			for (k = 0; k < 12; k++) TextOutW(dc, x + off[k][0], y + off[k][1], wb, n);
+			SetTextColor(dc, RGB(255, 255, 255));
+			TextOutW(dc, x, y, wb, n);
+		}
+	}
+	SelectObject(dc, oldbb);
+	SelectObject(dc, oldf);
+	SetBkMode(dc, oldmode);
 }
 /* plain blend: draws utf8 text with g_vfont into FB; returns pixel advance */
 static int vec_text(int x, int y, const char *s, unsigned long c, int sc)
@@ -10604,6 +10656,9 @@ static void sub_kick(const char *bv, long long cid)
 	SubJob *j;
 	HANDLE h;
 	LONG gen;
+#ifdef PLAT_WIN
+	g_sub_active = 0; g_sub_line_n = 0;
+#endif
 	sub_lock();
 	free(g_sub); g_sub = NULL; g_sub_n = 0;
 	g_sub_trn = 0; g_sub_cur = -1; g_sub_sel[0] = 0;
@@ -10695,6 +10750,10 @@ static void sub_draw(double sec)
 {
 	int i, hit = -1, have = 0;
 	char src[300];
+#ifdef PLAT_WIN
+	g_sub_active = 0;
+	g_sub_line_n = 0;
+#endif
 	sub_lock();
 	if (g_sub && g_sub_n > 0) {
 		for (i = 0; i < g_sub_n; i++) {
@@ -10740,6 +10799,17 @@ static void sub_draw(double sec)
 			st = best;
 			while (st < len && buf[st] == ' ') st++;
 		}
+#ifdef PLAT_WIN
+		{
+			int y0 = 630 - nl * 22;
+			for (li = 0; li < nl && li < 4; li++) {
+				snprintf(g_sub_lines[li], sizeof g_sub_lines[li], "%s", lines[li]);
+				g_sub_y[li] = y0 + li * 22 + 2;
+			}
+			g_sub_line_n = nl > 4 ? 4 : nl;
+			g_sub_active = 1;
+		}
+#else
 		{
 			int y0 = 630 - nl * 22;
 			for (li = 0; li < nl; li++) {
@@ -10748,6 +10818,7 @@ static void sub_draw(double sec)
 				text((FBW - w) / 2, y0 + li * 22 + 2, lines[li], 0xffffff, 1);
 			}
 		}
+#endif
 	}
 }
 static void sub_forget_from_mp4(const char *mp4)
@@ -11951,6 +12022,9 @@ static int win_live_play(const char *url, const char *alturl, long long roomid, 
 	MSG msg;
 	g_win_stop = 0; g_ply_dn = g_ply_up = g_ply_mv = 0;
 	live_dm_start(roomid);
+#ifdef PLAT_WIN
+	g_sub_active = 0; g_sub_line_n = 0;
+#endif
 	state = ST_PLAY;
 	sed_place();
 	fill(0, 0, FBW, FBH, 0x000000);
@@ -12348,6 +12422,9 @@ static void play_cached(int i)
 		if (cid > 0) { dm_kick(cid); sub_kick(bv, cid); }
 	}
 	state = ST_PLAY;
+#ifdef PLAT_WIN
+	g_sub_active = 0; g_sub_line_n = 0;
+#endif
 	fill(0, 0, FBW, FBH, 0x000000);
 	text(20, FBH / 2 - 20, TR(S_RESOLVE), C_DIM, 2);
 	bak_present();
@@ -12415,6 +12492,9 @@ static int play_item(Item *it)
 	return 0;
 #else
 	state = ST_PLAY;
+#ifdef PLAT_WIN
+	g_sub_active = 0; g_sub_line_n = 0;
+#endif
 	snprintf(g_cur_bvid, sizeof g_cur_bvid, "%s", it->bvid);
 	g_cur_cid = 0;
 

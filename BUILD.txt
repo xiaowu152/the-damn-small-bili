@@ -526,3 +526,11 @@ Windows 与 Android 版本号同步 gui-31；Windows SHA1+嵌套 SHA256 双签 x
 EXE 876,760 B MD5 e563a8c13bc1c305e6ea222a26b3cc2e SHA256 bf7ddb45d78abc17ecb3a650781c2086ef63a894be9a3c73350e6240e1298525
 Setup 529,751 B MD5 d45c09713d1d893b2f6ec5fdcdb0b9ed SHA256 63f21a8ba707e678a4ad5fb8fc102e2de6380c657369a61ea2c9ea199e17b84b
 APK 828,000 B MD5 1c7446bac6ade12a2756404c2376ecfe SHA256 a545f43e5a8535d0dae824df3e9a70563bdf33b46580c0aa5a492d6da1cecd0d
+
+=== gui-32 (2026-12-20) ===
+修复窗口模式字幕问题：播放中不再把字幕画进 1422x800 虚画布再最近邻缩放，改为在 win_blit 缩放完视频后，按当前窗口分辨率直接用 GDI 抗锯齿字体绘制字幕（黑描边白字，不再画黑底矩形），窗口缩小也不丢笔画；字幕文本由 sub_draw 计算后存全局，Windows 播放路径统一在 ST_PLAY 叠加，切视频/进直播/重新播放会清空旧字幕状态。
+Android 保持原有虚画布字幕路径。
+Windows 与 Android 版本号同步 gui-32；Windows SHA1+嵌套 SHA256 双签 xiaowu152，APK 重编签名。
+EXE 877,784 B MD5 50a2557b3f9d098e7cfb23095420542d SHA256 9a26ea1b52089426fd79fd01b94c67b1f11ab71c6d3166456dcbe65ab602198e
+Setup 530,198 B MD5 4e74a15942c583e48e0616b99d9d7c08 SHA256 ef8bf23c7f87e61cc584727313a34877e18306daadb2e8be14414927e91da499
+APK 828,000 B MD5 2fb8000349de194b251232bb85691fae SHA256 e1bf3681fbc181da4df96c83cacaae4020d77e1a26722d61fa9f16c915813704
