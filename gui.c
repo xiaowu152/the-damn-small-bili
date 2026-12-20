@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-40"
-#define APP_VER_W L"gui-40"
+#define APP_VER "gui-41"
+#define APP_VER_W L"gui-41"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -9715,6 +9715,7 @@ static HRESULT mf_try_open(const wchar_t *wurl, IMFSourceReader **prd)
 /* ---------------- audio playback (Media Foundation -> waveOut) ---------------- */
 static volatile int g_aud_stop, g_aud_pause, g_aud_seek_flag, g_aud_apply;
 static volatile LONGLONG g_aud_seek_pos;
+static volatile LONG g_aud_clock_ms, g_aud_clock_ok, g_aud_clock_eof;
 static HANDLE g_aud_th;
 
 static int mf_open_audio(const wchar_t *wurl, IMFSourceReader **prd, WAVEFORMATEX *wf)
@@ -9772,9 +9773,13 @@ static DWORD WINAPI aud_thread(LPVOID arg)
 	if (mf_open_audio(wurl, &rd, &wf) != 0) { free(wurl); return 0; }
 	free(wurl);
 	if (waveOutOpen(&hwo, WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) { rd->lpVtbl->Release(rd); return 0; }
+	{
+	DWORD bps = wf.nAvgBytesPerSec ? wf.nAvgBytesPerSec : (DWORD)(wf.nSamplesPerSec * wf.nBlockAlign);
+	LONGLONG base100 = 0;
 	waveOutSetPlaybackRate(hwo, (g_speed <= 2.0) ? (DWORD)(g_speed * 65536.0 + 0.5) : 65536);
 	waveOutSetVolume(hwo, (g_speed <= 2.0) ? (((DWORD)(g_volume * 65535 / 100) << 16) | (DWORD)(g_volume * 65535 / 100)) : 0);
 	g_aud_apply = 0;
+	g_aud_clock_ms = 0; g_aud_clock_ok = 0; g_aud_clock_eof = 0;
 	memset(hdr, 0, sizeof hdr);
 	for (i = 0; i < 4; i++) {
 		bufs[i] = malloc(AUD_CAP);
@@ -9784,8 +9789,20 @@ static DWORD WINAPI aud_thread(LPVOID arg)
 		waveOutPrepareHeader(hwo, &hdr[i], sizeof(WAVEHDR));
 	}
 	for (;;) {
-		int wrote = 0;
+		int wrote = 0, busy = 0;
 		if (g_aud_stop) break;
+		if (eof) {
+			for (i = 0; i < 4; i++) if (hdr[i].dwFlags & WHDR_INQUEUE) busy = 1;
+			if (!busy) g_aud_clock_eof = 1;
+		}
+		if (!g_aud_clock_eof && bps > 0) {
+			MMTIME mt2; ZeroMemory(&mt2, sizeof mt2); mt2.wType = TIME_BYTES;
+			if (waveOutGetPosition(hwo, &mt2, sizeof mt2) == MMSYSERR_NOERROR && mt2.wType == TIME_BYTES) {
+				long long ms = base100 / 10000 + (long long)((double)mt2.u.cb * 1000.0 / (double)bps);
+				g_aud_clock_ms = (LONG)ms;
+				g_aud_clock_ok = 1;
+			}
+		}
 		if (g_aud_apply) {
 			DWORD dv = (g_speed <= 2.0) ? (DWORD)(g_volume * 65535 / 100) : 0;
 			waveOutSetPlaybackRate(hwo, (g_speed <= 2.0) ? (DWORD)(g_speed * 65536.0 + 0.5) : 65536);
@@ -9796,6 +9813,9 @@ static DWORD WINAPI aud_thread(LPVOID arg)
 			PROPVARIANT pv;
 			ZeroMemory(&pv, sizeof pv);
 			pv.vt = VT_I8; pv.hVal.QuadPart = g_aud_seek_pos;
+			base100 = g_aud_seek_pos;
+			g_aud_clock_ms = (LONG)(base100 / 10000);
+			g_aud_clock_ok = 0; g_aud_clock_eof = 0;
 			waveOutReset(hwo);
 			rd->lpVtbl->SetCurrentPosition(rd, &GUID_NULL, &pv);
 			g_aud_seek_flag = 0;
@@ -9834,6 +9854,8 @@ static DWORD WINAPI aud_thread(LPVOID arg)
 		}
 		Sleep(wrote ? 3 : 12);
 	}
+	}
+	g_aud_clock_ok = 0;
 	waveOutReset(hwo);
 	for (i = 0; i < 4; i++) { waveOutUnprepareHeader(hwo, &hdr[i], sizeof(WAVEHDR)); free(bufs[i]); }
 	waveOutClose(hwo);
@@ -9850,12 +9872,17 @@ static void aud_start(const wchar_t *wurl)
 	if (!cp) return;
 	wcscpy(cp, wurl);
 	g_aud_stop = 0; g_aud_pause = 0; g_aud_seek_flag = 0;
+	g_aud_clock_ms = 0; g_aud_clock_ok = 0; g_aud_clock_eof = 0;
 	g_aud_th = CreateThread(NULL, 0, aud_thread, cp, 0, NULL);
 	if (!g_aud_th) free(cp);
 }
+static int aud_clock_sync_on(void)
+{
+	return g_aud_clock_ok && !g_aud_clock_eof && g_speed > 0.95 && g_speed < 1.05;
+}
 static void aud_stop(void)
 {
-	g_aud_stop = 1; g_aud_pause = 0;
+	g_aud_stop = 1; g_aud_pause = 0; g_aud_clock_ok = 0;
 	if (g_aud_th) { WaitForSingleObject(g_aud_th, 1200); CloseHandle(g_aud_th); g_aud_th = NULL; }
 }
 
@@ -11638,7 +11665,7 @@ static int win_ds_play(const wchar_t *wpath, const wchar_t *waudio)
 		LONGLONG sp = (LONGLONG)resume_ms * 10000LL;
 		ds_seek(sp);
 		u.cur = sp; g_ply_cur_ms = resume_ms;
-		g_aud_seek_pos = sp; g_aud_seek_flag = 1;
+		g_aud_seek_pos = sp; g_aud_seek_flag = 1; g_aud_clock_ok = 0; g_aud_clock_eof = 0;
 	} else if (g_ds.mc) g_ds.mc->lpVtbl->Run(g_ds.mc);
 	t0 = GetTickCount64();
 
@@ -11657,7 +11684,7 @@ static int win_ds_play(const wchar_t *wpath, const wchar_t *waudio)
 		if (u.seek_set) {
 			ds_seek(u.seek_to);
 			u.cur = u.seek_to; base = -1; t0 = GetTickCount64();
-			g_aud_seek_pos = u.seek_to; g_aud_seek_flag = 1;
+			g_aud_seek_pos = u.seek_to; g_aud_seek_flag = 1; g_aud_clock_ok = 0; g_aud_clock_eof = 0;
 			u.seek_set = 0; dirty = 1;
 		}
 		if (u.speed_changed) {
@@ -11696,16 +11723,22 @@ static int win_ds_play(const wchar_t *wpath, const wchar_t *waudio)
 			LONGLONG ts = g_ds.ts;
 			if (ts > 0) { u.cur = ts; g_ply_cur_ms = (long long)(ts / 10000LL); progress_track(u.cur, u.dur); }
 			if (base < 0) base = ts;
-			due = t0 + (ULONGLONG)((double)(ts - base) / (10000.0 * g_speed));
-			if (due > GetTickCount64() + 500) due = GetTickCount64() + 500;
-			while (GetTickCount64() < due) {
-				if (g_quit || g_win_stop) break;
+			for (;;) {
+				int keep;
+				if (aud_clock_sync_on()) {
+					keep = (ts > 0 && (ts / 10000LL) > (long long)g_aud_clock_ms + 2);
+				} else {
+					due = t0 + (ULONGLONG)((double)(ts - base) / (10000.0 * g_speed));
+					if (due > GetTickCount64() + 500) due = GetTickCount64() + 500;
+					keep = (GetTickCount64() < due);
+				}
+				if (!keep || g_quit || g_win_stop) break;
 				while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
 					if (msg.message == WM_QUIT) g_quit = 1;
 					TranslateMessage(&msg); DispatchMessageA(&msg);
 				}
 				dirty = ply_events(&u);
-				if (u.want_stop) break;
+				if (u.want_stop || u.paused) break;
 				if (u.seek_set || u.speed_changed) break;
 				if (dirty && basef && u.base_ok) { memcpy(FB, basef, fsz); ply_subs((double)u.cur / 10000000.0); if (u.overlay || u.dragging) ply_overlay(&u); bak_present(); dirty = 0; }
 				Sleep(4);
@@ -12506,7 +12539,7 @@ static int win_mf_play(const char *vurl, const char *aurl)
 		pv.vt = VT_I8; pv.hVal.QuadPart = sp;
 		rd->lpVtbl->SetCurrentPosition(rd, &GUID_NULL, &pv);
 		u.cur = sp; g_ply_cur_ms = resume_ms;
-		g_aud_seek_pos = sp; g_aud_seek_flag = 1;
+		g_aud_seek_pos = sp; g_aud_seek_flag = 1; g_aud_clock_ok = 0; g_aud_clock_eof = 0;
 		base = -1;
 	}
 	t0 = GetTickCount64();
@@ -12530,7 +12563,7 @@ static int win_mf_play(const char *vurl, const char *aurl)
 			pv.vt = VT_I8; pv.hVal.QuadPart = u.seek_to;
 			rd->lpVtbl->SetCurrentPosition(rd, &GUID_NULL, &pv);
 			u.cur = u.seek_to; base = -1; t0 = GetTickCount64();
-			g_aud_seek_pos = u.seek_to; g_aud_seek_flag = 1;
+			g_aud_seek_pos = u.seek_to; g_aud_seek_flag = 1; g_aud_clock_ok = 0; g_aud_clock_eof = 0;
 			u.seek_set = 0;
 			skip = 1;
 			dirty = 1;
@@ -12556,10 +12589,17 @@ static int win_mf_play(const char *vurl, const char *aurl)
 		/* pace against the sample timestamp so it is not a fast-forward */
 		if (ts > 0 && !dirty) {
 			if (base < 0) { base = ts; old_base = ts; }
-			due = t0 + (ULONGLONG)((double)(ts - base) / (10000.0 * g_speed));
-			if (due > GetTickCount64() + 500) due = GetTickCount64() + 500;   /* jumped ahead: do not stall */
-			while (GetTickCount64() < due) {
-				if (g_quit || g_win_stop) break;
+			due = 0;
+			for (;;) {
+				int keep;
+				if (aud_clock_sync_on()) {
+					keep = ((ts / 10000LL) > (long long)g_aud_clock_ms + 2);
+				} else {
+					due = t0 + (ULONGLONG)((double)(ts - base) / (10000.0 * g_speed));
+					if (due > GetTickCount64() + 500) due = GetTickCount64() + 500;   /* jumped ahead: do not stall */
+					keep = (GetTickCount64() < due);
+				}
+				if (!keep || g_quit || g_win_stop) break;
 				while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
 					if (msg.message == WM_QUIT) g_quit = 1;
 					TranslateMessage(&msg);
@@ -12570,6 +12610,7 @@ static int win_mf_play(const char *vurl, const char *aurl)
 				if (u.seek_set) break;
 				if (dirty && basef && u.base_ok) { memcpy(FB, basef, fsz); ply_subs((double)u.cur / 10000000.0); if (u.overlay || u.dragging) ply_overlay(&u); bak_present(); dirty = 0; }
 				if (u.speed_changed) break;
+				if (u.paused) break;
 				Sleep(4);
 			}
 		}
@@ -12581,7 +12622,10 @@ static int win_mf_play(const char *vurl, const char *aurl)
 			base = ts; t0 = GetTickCount64();
 			due = t0;
 		}
-		if (ts > 0 && GetTickCount64() > due + 90) skip = 1; /* already late: drop the draw, keep pacing */
+		if (ts > 0) {
+			if (aud_clock_sync_on()) { if ((long long)g_aud_clock_ms > ts / 10000LL + 90) skip = 1; }
+			else if (due && GetTickCount64() > due + 90) skip = 1; /* already late: drop the draw, keep pacing */
+		}
 
 		if (!skip) {
 			IMFMediaBuffer *mb = NULL;
