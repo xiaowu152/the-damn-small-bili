@@ -5,7 +5,7 @@ Unicode true
 !include "LogicLib.nsh"
 
 !define APP_NAME "the-damn-small-bili"
-!define APP_DISPLAY "the-damn-small-bili（该死的小哔哩哔）"
+!define APP_DISPLAY "the-damn-small-bili（该死的小哔哩）"
 !define APP_VER "gui-22"
 !define APP_EXE "the-damn-small-bili-win.exe"
 !define APP_PUB "xiaowu152"
