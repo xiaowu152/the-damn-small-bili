@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>TDSB — the-damn-small-bili（该死的小哔哩）：极简第三方 bilibili 客户端</title>
-<meta name="description" content="TDSB（the-damn-small-bili / 该死的小哔哩）是一个用 C 写的极简第三方 bilibili 客户端：Windows 7+ 单 exe 仅约 850 KB，支持推荐、热门、直播、弹幕、6 语言、在线更新，MIT 开源。">
+<meta name="description" content="TDSB（the-damn-small-bili / 该死的小哔哩）是一个用 C 写的极简第三方 bilibili 客户端：Windows 7+ 单 exe 仅约 850 KB，支持推荐、热门、直播、弹幕、6 语言、在线更新，MIT 开源。名字里的 damn / 该死 是作者自嘲，骂的是软件自己，不是 bilibili。">
 <meta name="keywords" content="TDSB, the-damn-small-bili, 该死的小哔哩, 小哔哩, bilibili 客户端, 第三方哔哩哔哩客户端, Windows 7, Win32, C 语言, 极简客户端, 开源">
 <meta name="author" content="xiaowu152">
 <meta name="robots" content="index, follow">
@@ -24,7 +24,7 @@
   "name": "TDSB",
   "alternateName": ["the-damn-small-bili", "该死的小哔哩", "小哔哩"],
   "url": "https://xiaowu152.github.io/the-damn-small-bili/",
-  "description": "TDSB（the-damn-small-bili / 该死的小哔哩）是一个用 C 写的极简第三方 bilibili 客户端，支持 Windows 7+，单 exe 约 850 KB，MIT 开源。",
+  "description": "TDSB（the-damn-small-bili / 该死的小哔哩）是一个用 C 写的极简第三方 bilibili 客户端，支持 Windows 7+，单 exe 约 850 KB，MIT 开源。名字里的 damn / 该死 是作者自嘲，骂的是软件自己，不是 bilibili。",
   "applicationCategory": "UtilitiesApplication",
   "operatingSystem": "Windows 7, Windows 8, Windows 10, Windows 11, Android",
   "softwareVersion": "gui-22",
@@ -61,6 +61,7 @@
   .btn{display:inline-flex;align-items:center;gap:8px;padding:12px 18px;border-radius:10px;font-weight:700;font-size:15px;border:1px solid var(--line);color:#e9f6ff;background:#0b1a28;font-family:var(--mono);}
   .btn:hover{text-decoration:none;border-color:var(--cyan);box-shadow:0 0 20px rgba(39,214,255,.16);}
   .btn.primary{background:rgba(39,214,255,.16);border-color:rgba(39,214,255,.65);color:#9eeeff;}
+  .namemsg{margin:0 0 18px;padding:10px 14px;border-left:3px solid var(--amber);background:rgba(255,180,84,.07);border-radius:0 8px 8px 0;color:#d9c09e;font-size:14px;max-width:60ch;}
   .badges{display:flex;gap:8px;flex-wrap:wrap;font-family:var(--mono);font-size:12px;color:#8fb2c7;}
   .badge{padding:4px 10px;border:1px solid #1f4057;border-radius:99px;background:rgba(9,23,36,.7);}
   .window{background:#07111c;border:1px solid #24516b;border-radius:14px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.55),0 0 60px rgba(39,214,255,.08);}
@@ -124,6 +125,7 @@
         <h1>TDSB<br><span>the-damn-small-bili</span></h1>
         <p class="subtitle">该死的小哔哩 —— 一个用 C 写的极简第三方 bilibili 客户端</p>
         <p class="lead">Windows 7+ 能用，单 exe 静态编译，约 850 KB，没有 Electron，没有 node_modules。推荐、热门、直播、弹幕、评论、6 语言界面都在里面，MIT 开源。</p>
+        <p class="namemsg"><strong>名字说明：</strong>名字里的 “damn / 该死” 是作者自嘲，骂的是 <strong>TDSB 这个软件自己</strong>，不是哔哩哔哩。</p>
         <div class="cta">
           <a class="btn primary" href="https://github.com/xiaowu152/the-damn-small-bili/releases/latest" rel="noopener">↓ 下载最新版</a>
           <a class="btn" href="https://github.com/xiaowu152/the-damn-small-bili" rel="noopener">查看源码</a>
@@ -176,6 +178,7 @@
       <h2>常见问题</h2>
       <div class="faq">
         <details open><summary>TDSB 是什么？</summary><p>TDSB 是 the-damn-small-bili 的缩写，中文名「该死的小哔哩」，一个用 C 语言写的极简第三方哔哩哔哩客户端，Windows 7+ 单 exe 约 850 KB，MIT 开源。</p></details>
+        <details open><summary>「该死的小哔哩」是在骂哔哩哔哩吗？</summary><p>不是。名字里的 damn / 该死 是作者的自嘲，骂的是 TDSB 这个又小又破的软件自己，不是哔哩哔哩，也不是任何个人或公司。</p></details>
         <details><summary>TDSB 和 bilibili 官方有关系吗？</summary><p>没有。TDSB 是非官方第三方客户端，与哔哩哔哩官方及其关联公司没有任何关系，未获授权、认可或合作。</p></details>
         <details><summary>TDSB 源码在哪里？</summary><p>GitHub 仓库：<a href="https://github.com/xiaowu152/the-damn-small-bili" rel="noopener">xiaowu152/the-damn-small-bili</a>，许可证 MIT。</p></details>
       </div>
@@ -183,7 +186,7 @@
   </main>
 
   <footer>
-    <div class="disclaimer">非官方第三方客户端：与哔哩哔哩（bilibili）App、哔哩哔哩站长徐逸（Bishi）、以及哔哩哔哩现在的运营主体上海幻电信息科技有限公司（及其关联公司）没有任何关系，未获其授权、认可或合作。</div>
+    <div class="disclaimer"><strong>名字说明：</strong>名字里的 “damn / 该死” 是作者自嘲，骂的是 TDSB 这个软件自己，不是哔哩哔哩。<br>非官方第三方客户端：与哔哩哔哩（bilibili）App、哔哩哔哩站长徐逸（Bishi）、以及哔哩哔哩现在的运营主体上海幻电信息科技有限公司（及其关联公司）没有任何关系，未获其授权、认可或合作。</div>
     <div>TDSB · the-damn-small-bili（该死的小哔哩） · MIT License · <a href="https://github.com/xiaowu152/the-damn-small-bili" rel="noopener">github.com/xiaowu152/the-damn-small-bili</a></div>
   </footer>
 </div>

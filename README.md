@@ -2,6 +2,8 @@
 
 **TDSB = the-damn-small-bili = 该死的小哔哩。**
 
+> 名字说明：名字里的 **damn / 该死** 是作者的自嘲，骂的是 **TDSB 这个又小又破的软件自己**，不是哔哩哔哩，也不是任何个人或公司。TDSB 只是第三方客户端，与哔哩哔哩官方无关。
+
 [官网 / 项目主页](https://xiaowu152.github.io/the-damn-small-bili/) · [下载最新版](https://github.com/xiaowu152/the-damn-small-bili/releases/latest) · MIT 开源
 
 搜索关键词：TDSB、the-damn-small-bili、该死的小哔哩、小哔哩、bilibili 客户端、第三方哔哩哔哩客户端、Windows 7、Win32、C 语言、极简客户端。
