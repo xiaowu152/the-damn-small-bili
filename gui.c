@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-38"
-#define APP_VER_W L"gui-38"
+#define APP_VER "gui-39"
+#define APP_VER_W L"gui-39"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -241,7 +241,7 @@ static int g_upd_back;
 static void set_surface(unsigned char *mem, int w, int h)
 { FB = mem; FBW = w; FBH = h; FBPP = 32; FBLN = w * 4; }
 
-enum { ST_LIST, ST_KBD, ST_LOADING, ST_PLAY, ST_LOGIN, ST_VERIFY, ST_DETAIL, ST_COMMENTS, ST_CACHE, ST_HISTORY, ST_PAGES, ST_FOLLOW, ST_DYNAMIC, ST_MSG, ST_MINE, ST_FAV, ST_USER, ST_WATCH, ST_UPDATE, ST_DL };
+enum { ST_LIST, ST_KBD, ST_LOADING, ST_PLAY, ST_LOGIN, ST_VERIFY, ST_DETAIL, ST_COMMENTS, ST_CACHE, ST_HISTORY, ST_PAGES, ST_FOLLOW, ST_DYNAMIC, ST_MSG, ST_MINE, ST_FAV, ST_USER, ST_WATCH, ST_UPDATE, ST_DL, ST_REGION };
 #define BOTH 48    /* bottom taskbar height */
 static void users_open(long long mid, const char *name, int from);
 static int mine_wide(void);
@@ -273,6 +273,7 @@ static long long g_resume_ms;               /* pending resume position for next 
 static long long g_prog_last_write_sec;     /* throttle periodic resume progress writes */
 static char g_ply_title[140];              /* current video title for the player overlay */
 static int state;
+static int g_page_mode;
 /* language + play session state is shared by every backend */
 static volatile int g_lang;    /* 0 zh-CN 1 zh-TW 2 zh-HK 3 en 4 ja 5 ko */
 #define TR(k) (TBL[g_lang][(k)])
@@ -386,6 +387,8 @@ static int verify_open_ie(void);
 static void do_search(void);
 static void do_ranking(void);
 static void do_related(const char *bvid);
+static void reg_open(void);
+static void do_region(int rid, const char *name);
 static void login_form_geo(int *fx, int *fw);
 static void cin_place(void);
 static void cin_hide(void);
@@ -593,6 +596,8 @@ static int32_t android_input(struct android_app *app, AInputEvent *ev)
 				if (rv_state == 1) rv_cancel = 1;
 				else { j_stop_video(); g_playing = 0; state = ST_LIST; }
 			}
+			else if (state == ST_REGION) state = ST_LIST;
+			else if (state == ST_LIST && g_page_mode == 8) state = ST_REGION;
 			else if (state == ST_LIST && g_item_menu >= 0) g_item_menu = -1;
 			else if (state == ST_PAGES) state = ST_DETAIL;
 			else if (state == ST_COMMENTS) { if (cm_sub) cm_close_sub(); else state = ST_DETAIL; }
@@ -1109,6 +1114,8 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 		if (state == ST_FAV && wp == VK_ESCAPE) { if (g_fav_sel >= 0) { g_fav_sel = -1; g_fav_msg[0] = 0; } else mine_back(); return 0; }
 		if (state == ST_UPDATE && wp == VK_ESCAPE) { state = g_upd_back; return 0; }
 		if (state == ST_MINE && wp == VK_ESCAPE) { state = ST_LIST; return 0; }
+		if (state == ST_REGION && wp == VK_ESCAPE) { state = ST_LIST; return 0; }
+		if (state == ST_LIST && g_page_mode == 8 && wp == VK_ESCAPE) { state = ST_REGION; return 0; }
 		if (state == ST_LIST && g_item_menu >= 0 && wp == VK_ESCAPE) { g_item_menu = -1; return 0; }
 		if (state == ST_HISTORY && wp == VK_ESCAPE) { mine_back(); return 0; }
 		if (state == ST_DL && wp == VK_ESCAPE) { state = ST_CACHE; cache_scan(); return 0; }
@@ -2491,7 +2498,7 @@ static void thumb_async_kick(void);
 static void th_lock(void) { if (!g_th_cs_on) { InitializeCriticalSection(&g_th_cs); g_th_cs_on = 1; } EnterCriticalSection(&g_th_cs); }
 static void th_unlock(void) { LeaveCriticalSection(&g_th_cs); }
 #endif
-static int g_page_mode, g_page_no = 1, g_loading_more, g_no_more;
+static int g_page_no = 1, g_loading_more, g_no_more;
 static int g_rec_idx = 1;
 static int rec_feed_url(int idx, char *url, size_t ulen)
 {
@@ -6975,9 +6982,9 @@ static void draw_header(void)
 	fill(0, 0, FBW, TOPH, C_TOP);
 	fill(0, 0, FBW, 2, C_ACC);
 	fill(0, TOPH - 1, FBW, 1, C_SEL);
-	if (state == ST_LIST && g_page_mode == 7) text(18, 14, "<", C_FG, 2);
+	if (state == ST_LIST && (g_page_mode == 7 || g_page_mode == 8)) text(18, 14, "<", C_FG, 2);
 	else draw_lens(24, 22);
-	if (query[0] && !g_ed_ok && g_page_mode != 7) {
+	if (query[0] && !g_ed_ok && g_page_mode != 7 && g_page_mode != 8) {
 		int i;
 		char cut[22];
 		for (i = 0; i < 20 && query[i]; i++) { cut[i] = query[i]; cut[i + 1] = 0; }
@@ -6998,17 +7005,20 @@ static void draw_header(void)
 			else snprintf(st, sizeof(st), "%s  %s", page_title, fmt);
 		}
 		if (home) {
-			const char *l1 = LX("推荐", "For you"), *l2 = LX("热门", "Hot"), *l3 = LX("排行", "Rank"), *l4 = LX("直播", "Live");
+			const char *l1 = LX("推荐", "For you"), *l2 = LX("热门", "Hot"), *l3 = LX("排行", "Rank"), *l4 = LX("直播", "Live"), *l5 = LX("分区", "Zones");
 			int lv = (g_page_mode == 3 || g_page_mode == 4);
-			fill(16, 46, 66, 34, g_page_mode == 2 ? C_ACC : C_CARD);
-			text(16 + (66 - text_w(l1, 1)) / 2, 55, l1, g_page_mode == 2 ? 0xffffff : C_FG, 1);
-			fill(86, 46, 62, 34, g_page_mode == 0 ? C_ACC : C_CARD);
-			text(86 + (62 - text_w(l2, 1)) / 2, 55, l2, g_page_mode == 0 ? 0xffffff : C_FG, 1);
-			fill(152, 46, 62, 34, g_page_mode == 5 ? C_ACC : C_CARD);
-			text(152 + (62 - text_w(l3, 1)) / 2, 55, l3, g_page_mode == 5 ? 0xffffff : C_FG, 1);
-			fill(218, 46, 62, 34, lv ? C_ACC : C_CARD);
-			text(218 + (62 - text_w(l4, 1)) / 2, 55, l4, lv ? 0xffffff : C_FG, 1);
-			text(FBW - 10 - text_w(st, 1), 55, st, C_DIM, 1);
+			int tx[5] = { 14, 68, 122, 176, 230 }, tw5 = 52;
+			fill(tx[0], 46, tw5, 34, g_page_mode == 2 ? C_ACC : C_CARD);
+			text(tx[0] + (tw5 - text_w(l1, 1)) / 2, 55, l1, g_page_mode == 2 ? 0xffffff : C_FG, 1);
+			fill(tx[1], 46, tw5, 34, g_page_mode == 0 ? C_ACC : C_CARD);
+			text(tx[1] + (tw5 - text_w(l2, 1)) / 2, 55, l2, g_page_mode == 0 ? 0xffffff : C_FG, 1);
+			fill(tx[2], 46, tw5, 34, g_page_mode == 5 ? C_ACC : C_CARD);
+			text(tx[2] + (tw5 - text_w(l3, 1)) / 2, 55, l3, g_page_mode == 5 ? 0xffffff : C_FG, 1);
+			fill(tx[3], 46, tw5, 34, lv ? C_ACC : C_CARD);
+			text(tx[3] + (tw5 - text_w(l4, 1)) / 2, 55, l4, lv ? 0xffffff : C_FG, 1);
+			fill(tx[4], 46, tw5, 34, C_CARD);
+			text(tx[4] + (tw5 - text_w(l5, 1)) / 2, 55, l5, C_FG, 1);
+			text(FBW - 8 - text_w(st, 1), 55, st, C_DIM, 1);
 		} else {
 			text(14, 55, st, C_DIM, 1);
 		}
@@ -7390,6 +7400,50 @@ static void do_related(const char *bvid)
 	state = ST_LIST;
 }
 
+typedef struct { int rid; const char *zh, *en; } RegEnt;
+static const RegEnt g_regs[] = {
+	{ 1,   "动画", "Anime" },
+	{ 3,   "音乐", "Music" },
+	{ 4,   "游戏", "Gaming" },
+	{ 36,  "知识", "Knowledge" },
+	{ 188, "科技", "Tech" },
+	{ 160, "生活", "Life" },
+	{ 181, "影视", "Film & TV" },
+	{ 5,   "娱乐", "Entertainment" },
+	{ 129, "舞蹈", "Dance" },
+	{ 211, "美食", "Food" },
+	{ 223, "汽车", "Cars" },
+	{ 155, "时尚", "Fashion" },
+	{ 234, "运动", "Sports" },
+	{ 177, "纪录片", "Documentary" },
+	{ 23,  "电影", "Movies" }
+};
+#define NREG ((int)(sizeof g_regs / sizeof g_regs[0]))
+
+static void reg_open(void)
+{
+	state = ST_REGION;
+#ifdef PLAT_ANDROID
+	g_dirty = 1;
+#endif
+}
+
+static void do_region(int rid, const char *name)
+{
+	char url[260], *d;
+	scroll_y = 0;
+	g_page_mode = 8; g_page_no = 1; g_no_more = 1; g_loading_more = 0;
+	show_loading("loading zone...");
+	if (name && name[0]) snprintf(page_title, sizeof(page_title), "%s", name);
+	else snprintf(page_title, sizeof(page_title), "%s", LX("分区", "Zone"));
+	snprintf(url, sizeof url, "https://api.bilibili.com/x/web-interface/ranking/v2?rid=%d&type=all", rid);
+	d = api_get(url);
+	if (d && d[0] && strstr(d, "\"list\":[")) { list_load(d); thumbs_begin(); }
+	else { nitems = 0; snprintf(page_title, sizeof(page_title), "%s", TR(S_NONET)); }
+	free(d);
+	state = ST_LIST;
+}
+
 /* ---------------- live rooms (list / search / entry) ---------------- */
 static void live_item_add(const char *buf)
 {
@@ -7521,7 +7575,7 @@ static void do_load_more(void)
 	char *d = NULL;
 	int added = 0;
 	if (g_loading_more || g_no_more || nitems <= 0 || nitems >= MAXI) return;
-	if (g_page_mode == 5 || g_page_mode == 7) { g_no_more = 1; return; }
+	if (g_page_mode == 5 || g_page_mode == 7 || g_page_mode == 8) { g_no_more = 1; return; }
 	g_loading_more = 1;
 	render(); bak_present();
 	if (g_page_mode == 2) {
@@ -13663,6 +13717,27 @@ static int lang_sheet_tap(int sx, int sy)
 
 #endif
 
+static void draw_region(void)
+{
+	int i, cols = 3, gap = 8, mx = 12;
+	int w = (FBW - 2 * mx - 2 * gap) / cols, h = 66, y0 = 70;
+	fill(0, 0, FBW, FBH, C_BG);
+	fill(0, 0, FBW, 44, C_TOP);
+	fill(0, 0, FBW, 2, C_ACC);
+	fill(0, 0, 56, 44, C_CARD);
+	text(18, 14, "<", C_FG, 2);
+	text(68, 14, LX("分区浏览", "Browse zones"), C_FG, 1);
+	text(16, 50, LX("选择一个分区，查看该分区的排行榜", "Pick a zone to open its ranking"), C_DIM, 1);
+	for (i = 0; i < NREG; i++) {
+		int row = i / cols, col = i % cols;
+		int x = mx + col * (w + gap), y = y0 + row * (h + gap);
+		const char *lb = LX(g_regs[i].zh, g_regs[i].en);
+		fill(x, y, w, h, C_CARD);
+		fill(x, y, 4, h, C_ACC);
+		text(x + (w - text_w(lb, 1)) / 2, y + 25, lb, C_FG, 1);
+	}
+}
+
 static void render(void)
 {
 #ifdef PLAT_WIN
@@ -13706,6 +13781,7 @@ static void render(void)
 #endif
 	if (state == ST_DL) draw_tasks();
 	if (state == ST_WATCH) draw_watch();
+	if (state == ST_REGION) draw_region();
 	if (state == ST_DYNAMIC) draw_dynamic();
 	if (state == ST_MSG) draw_msg();
 	if (state == ST_MINE) draw_mine();
@@ -13933,13 +14009,15 @@ static void tap(int sx, int sy)
 		}
 		if (sy < TOPH) {
 			if (!query[0] && (g_page_mode == 0 || g_page_mode == 2 || g_page_mode == 3 || g_page_mode == 4 || g_page_mode == 5) && sy >= 44 && sy < 84) {
-				if (sx >= 16 && sx < 82) { do_recommend(); return; }
-				if (sx >= 86 && sx < 148) { do_popular(); return; }
-				if (sx >= 152 && sx < 214) { do_ranking(); return; }
-				if (sx >= 218 && sx < 280) { do_live_list(); return; }
+				if (sx >= 14 && sx < 66) { do_recommend(); return; }
+				if (sx >= 68 && sx < 120) { do_popular(); return; }
+				if (sx >= 122 && sx < 174) { do_ranking(); return; }
+				if (sx >= 176 && sx < 228) { do_live_list(); return; }
+				if (sx >= 230 && sx < 282) { reg_open(); return; }
 			}
 			if (sy < 44 && sx < 46) {
 				if (g_page_mode == 7) { state = ST_DETAIL; return; }
+				if (g_page_mode == 8) { state = ST_REGION; return; }
 				if (g_ed_ok) sed_sync_to_query();
 				state = ST_KBD; qlen = (int)strlen(query); sed_focus(); return;  /* the lens */
 			}
@@ -13951,6 +14029,17 @@ static void tap(int sx, int sy)
 				if ((g_page_mode == 3 || g_page_mode == 4) && items[idx].roomid > 0) live_open(idx);
 				else detail_open(&items[idx]);
 			}
+		}
+		return;
+	}
+	if (state == ST_REGION) {
+		if (sy < 44) { if (sx < 60) state = ST_LIST; return; }
+		if (sy >= 70) {
+			int cols = 3, gap = 8, mx = 12, w = (FBW - 2 * mx - 2 * gap) / cols, h = 66, y0 = 70;
+			int col = (sx - mx) / (w + gap), row = (sy - y0) / (h + gap);
+			int rx = (sx - mx) % (w + gap), ry = (sy - y0) % (h + gap);
+			int idx = row * cols + col;
+			if (col >= 0 && col < cols && rx < w && ry < h && idx >= 0 && idx < NREG) do_region(g_regs[idx].rid, LX(g_regs[idx].zh, g_regs[idx].en));
 		}
 		return;
 	}
