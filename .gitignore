@@ -1,0 +1,23 @@
+# build outputs and local binaries
+*.exe
+*.o
+*.apk
+*.idsig
+*.so
+*.class
+*.dex
+out/
+build/
+dist_gui/
+apk/build/
+# private signing material - NEVER commit
+sign/
+*.key
+*.pem
+*.p12
+*.jks
+token.enc
+# local working backups / runtime junk
+*.bak
+*.bak2
+*.log

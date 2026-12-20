@@ -1,7 +1,79 @@
-# the-damn-small-bili
+# the-damn-small-bili（该死的小哔哩哔）
 
 **非官方第三方客户端：与哔哩哔哩（bilibili）App、哔哩哔哩站长徐逸（Bishi）、以及哔哩哔哩现在的运营主体上海幻电信息科技有限公司（及其关联公司）没有任何关系，未获其授权、认可或合作。**
 
 有 bug 请提 issues，也欢迎 PR。
 
-the damn small bili: 482KB static ARM bilibili client, public api + wbi + ffmpeg avc1 + fb0, no chrome
+一个用 C 写的极简第三方哔哩哔哩客户端：Windows 7+ 桌面版（Win32/GDI + WinINet，单 exe 静态编译）和 Android 版（NativeActivity + JNI）。
+
+## 功能
+
+- 首页推荐 / 热门 / 直播、搜索、视频详情与播放
+- 普通视频：优先 DirectShow（外接 LAV Filters 等解码器），失败回退 Media Foundation；支持 0.25x～200x 倍速
+- 直播播放：本地回环中继补 UA/Referer，DirectShow/LAV 播放 FLV
+- 弹幕、评论、点赞/投币/收藏/关注、稍后再看、收藏夹、历史
+- 个人中心、登录（扫码 / 账号密码 / 短信验证码，带极验拼图与滑块处理）
+- 下载任务管理、离线缓存、流式缓存自动清理
+- 6 语言界面：简体中文、繁體中文（中國台灣）、繁體中文（中國香港）、English、日本語、한국어
+- 在线更新：读取 GitHub Releases，按版本号比较，更新时直接替换安装目录 exe
+- Windows NSIS 安装器：开始菜单/桌面快捷方式、控制面板卸载项、卸载时可选择清理数据
+
+## 下载
+
+前往 [Releases](https://github.com/xiaowu152/the-damn-small-bili/releases/latest)：
+
+- `the-damn-small-bili-setup-gui-N.exe`：安装器（推荐）
+- `the-damn-small-bili-win.exe`：Windows 便携版单文件
+- `the-damn-small-bili.apk`：Android 版
+
+Windows 版签名证书是作者自签（签名者 `xiaowu152`），首次运行系统可能提示“无法验证发布者”，确认来源后选择运行即可。
+
+## 构建
+
+### Windows（在 Linux 上交叉编译）
+
+依赖：`i686-w64-mingw32-gcc`、`mingw-w64-tools`（windres/objcopy）、`libz-mingw-w64-dev`、`nsis`。
+
+```sh
+i686-w64-mingw32-objcopy -I binary -O pe-i386 -B i386 font16.bin /tmp/font16_win.o
+i686-w64-mingw32-windres app.rc -o /tmp/app_win.o
+i686-w64-mingw32-gcc -std=gnu99 -O2 -DBILI_EMBED_FONT -mwindows -static -s \
+  -o the-damn-small-bili-win.exe gui.c /tmp/font16_win.o /tmp/app_win.o \
+  -lgdi32 -luser32 -lwininet -lwinhttp -lws2_32 -lmfplat -lmfreadwrite -lmfuuid \
+  -lole32 -loleaut32 -lshlwapi -lshell32 -luuid -ladvapi32 -lwinmm -lm \
+  -lstrmiids -lquartz -lz
+
+makensis installer.nsi   # 生成 the-damn-small-bili-setup-*.exe（先确认 installer.nsi 里的版本号和 OutFile）
+```
+
+### Android
+
+需要 Android NDK r26b、Android build-tools 34、platform 33 的 `android.jar`、JDK 17。见 `apk/build.sh`，把 `font16.bin` 复制到 `apk/assets/font16.bin` 后执行：
+
+```sh
+sh apk/build.sh
+```
+
+## 源码结构
+
+| 文件 | 说明 |
+| --- | --- |
+| `gui.c` | 桌面/Android 共用主程序源码 |
+| `i18n.h` | 基础界面字符串表（6 语言） |
+| `i18n_lx.h` | 英/日/韩翻译表 |
+| `i18n_zh.h` | 简→繁转换表（台湾/香港用词） |
+| `font16.bin` | 内置 16px 点阵字体 |
+| `stb_image.h` | 图片解码（第三方，public domain / MIT） |
+| `installer.nsi` | Windows NSIS 安装器脚本 |
+| `app.rc` / `app.manifest` / `app.ico` | Windows 资源、清单、图标 |
+| `apk/` | Android 构建脚本、Manifest、Java 桥接源码 |
+| `BUILD.txt` | 各版本构建记录与校验值 |
+| `the-damn-small-bili.c` | 早期版本源码（历史存档） |
+
+## 配置与数据
+
+Windows 版配置、缓存和登录数据保存在 `%APPDATA%\the-damn-small-bili`。卸载时默认保留，安装器/卸载器会询问是否一并删除。
+
+## 许可证
+
+本项目使用 [MIT License](LICENSE) 开源。

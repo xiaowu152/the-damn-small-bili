@@ -1,0 +1,456 @@
+the-damn-small-bili — gui edition
+one source, three targets. no chrome, no webview.
+
+files
+  gui.c         main source (single file)
+  stb_image.h   jpeg decoder header (stb_image v2.34)
+  font16.bin    16x16 bitmap font, 7540 glyphs (ascii + gb2312), 271444 bytes
+
+build
+  linux / android (arm):
+    arm-linux-gnueabihf-gcc -O2 -static -o bili gui.c -lm
+
+  android (ndk, armv7):
+    $NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang -O2 -static -o bili gui.c -lm
+
+  android (armv7 / arm64, single file, font embedded, static):
+    arm-linux-gnueabihf-objcopy -I binary -O elf32-littlearm -B arm font16.bin font16_arm.o
+    arm-linux-gnueabihf-gcc -std=gnu99 -O2 -DBILI_EMBED_FONT -static -o bili-android-arm gui.c font16_arm.o -lm
+    aarch64-linux-gnu-objcopy -I binary -O elf64-littleaarch64 -B aarch64 font16.bin font16_a64.o
+    aarch64-linux-gnu-gcc -std=gnu99 -O2 -DBILI_EMBED_FONT -static -o bili-android-arm64 gui.c font16_a64.o -lm
+
+  android run (root shell, adb):
+    adb push bili-android-arm /data/local/tmp/bili
+    adb shell "su -c 'chmod 755 /data/local/tmp/bili; /data/local/tmp/bili'"
+    (needs root for /dev/graphics/fb0 or /dev/fb0; evdev touch; curl for http; ffmpeg for playback)
+
+  windows (mingw32, win7 32bit):
+    i686-w64-mingw32-gcc -std=gnu99 -O2 -static -o bili.exe gui.c -lgdi32 -luser32 -lwininet -lm
+
+  windows (mingw32, win7 32bit, single file / no console / font embedded):
+    i686-w64-mingw32-objcopy -I binary -O pe-i386 -B i386 font16.bin font16.o
+    i686-w64-mingw32-gcc -std=gnu99 -O2 -DBILI_EMBED_FONT -mwindows -static -o bili.exe gui.c font16.o -lgdi32 -luser32 -lwininet -lm
+
+  dev-c++ (project options > parameters > linker):
+    -lgdi32 -luser32 -lwininet -lm
+  dev-c++ (project options > compiler > extra commands):
+    -std=gnu99 -O2 -static
+
+run
+  font16.bin must sit next to the binary (or set FONT16=/path/font16.bin)
+  linux/android: needs root for /dev/fb0 (or /dev/graphics/fb0). run from a serial/ssh shell,
+                 NOT from inside a running android gui, fb0 is owned by surfaceflinger.
+  windows: double click bili.exe, a 480x800 window opens.
+
+runtime deps
+  windows : none for browsing. wininet (built into win7) does all the http.
+            ffmpeg.exe only needed for playback.
+            if https fails on win7, enable tls 1.2: install ie11 or kb3140245,
+            or run dos prompt: reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v SecureProtocols /t REG_DWORD /d 0x0a80 /f
+  linux   : curl (http) + ffmpeg (playback), both must be in PATH or next to the binary
+
+platform backends in gui.c
+  linux / android  -> /dev/fb0 or /dev/graphics/fb0, 16/32bpp, evdev touch
+  windows          -> win32 gdi window, mouse click = tap, drag = scroll, wheel = scroll
+
+keys
+  windows: esc closes the window, any key stops playback
+  linux:   tap where you like; swipe to scroll; playback stops on a tap
+
+api path
+  finger/spi -> buvid -> nav (wbi key) -> popular / wbi search / wbi playurl
+  signature: md5(sorted params + mixin key), built in, no md5sum needed
+
+android apk (no root, no fb0, no terminal tools)
+  apk/build.sh builds the-damn-small-bili.apk from apk/AndroidManifest.xml + apk/src/.../BiliActivity.java + gui.c
+  (adds a PLAT_ANDROID branch in gui.c: ANativeWindow backend, native_app_glue input, jni http bridge)
+  - armeabi-v7a + arm64-v8a, minSdk 21, targetSdk 33, portrait, fullscreen
+  - http   : Java HttpURLConnection (httpGet)
+  - video  : Java MediaPlayer + SurfaceView overlay, avc1 video + dash audio as 2nd player
+  - touch  : native InputQueue, coords scaled by decor px from BiliActivity.getWindowSize()
+  - tap during playback stops it; back key closes keyboard/exit; no back-key handling while playing
+
+--- 播放控制层（2026-12-19 追加） ---
+apk/src/org/damnsmall/bili/PxFont.java   点阵字体渲染（assets/font16.bin，同一套 16x16 字形）
+apk/src/org/damnsmall/bili/Controls.java 播放页控制层：点画面出条，返回/暂停/停止/选集/进度拖动，4.5s 自动隐藏
+apk/assets/font16.bin                    aapt2 -A assets 打进包，271444 B
+JNI: nativePlayPart(long cid,String title) / nativeStopPlayback() / nativeBvid() / nativeCid()
+C:   play_urls(bvid, cid_want, &aurl) 支持指定分P，rv_start(bvid,cid)
+
+--- windows build (2026-12-19) ---
+  i686-w64-mingw32-objcopy -I binary -O pe-i386 -B i386 font16.bin font16_win.o
+  i686-w64-mingw32-gcc -std=gnu99 -O2 -DBILI_EMBED_FONT -mwindows -static -s -o the-damn-small-bili-win.exe gui.c font16_win.o -lgdi32 -luser32 -lwininet -lm
+  desktop language sheet is c-side (draw_lang_sheet), saved to %APPDATA%\dmsbili.lang, first run asks
+
+--- windows: ffmpeg embedded (2026-12-19) ---
+  ffmpeg source : FFmpeg-Builds ffmpeg-n8.1-latest-win64-lgpl-8.1.zip -> bin/ffmpeg.exe (133,750,784 B)
+  packed        : upx 4.2.4 -9  -> 47,624,192 B  (extracted to %TEMP%\dmsbili\ffmpeg.exe at start, PATH prepended)
+  embed         : i686-w64-mingw32-objcopy -I binary -O pe-i386 -B i386 ffmpeg.bin ffmpeg_win.o
+  link          : i686-w64-mingw32-gcc -std=gnu99 -O2 -DBILI_EMBED_FONT -DBILI_EMBED_FFMPEG -mwindows -static -s -o the-damn-small-bili-win.exe gui.c font16_win.o ffmpeg_win.o -lgdi32 -luser32 -lwininet -lm
+  note          : ffmpeg is win64; the 32-bit host runs it on any 64-bit windows. 32-bit-only windows cannot run it.
+
+--- windows: no embedded decoder (2026-12-19, after the 48MB experiment) ---
+  exe again ~451 KB. ffmpeg.exe is NOT bundled any more.
+  runtime lookup: <dir of exe>\ffmpeg.exe  (its dir is prepended to PATH)  ->  else PATH  ->  else in-app notice.
+  link: i686-w64-mingw32-gcc -std=gnu99 -O2 -DBILI_EMBED_FONT -mwindows -static -s -o the-damn-small-bili-win.exe gui.c font16_win.o -lgdi32 -luser32 -lwininet -lm
+  font16.bin now 7645 glyphs (added 並場碼見錄 + 15 hangul for the decoder notice)
+  (BILI_EMBED_FFMPEG blocks stay in gui.c, unused unless compiled with -DBILI_EMBED_FFMPEG)
+
+--- Windows decoder switch (Media Foundation) ---
+No ffmpeg.exe needed any more: if ffmpeg.exe is not next to the exe / on PATH, Windows uses
+Media Foundation (IMFSourceReader, built into Win7+; H.264 decoder is part of the OS,
+H.265 needs the OS HEVC decoder installed, e.g. from K-Lite / HEVC Video Extensions).
+- localhost proxy (winsock + WinHTTP): bilibili CDN needs Referer+UA, MF http fetch cannot set headers;
+  proxy listens on 127.0.0.1:<random>, forwards Range, adds Referer/UA.
+- if MF refuses http streaming (older Win7), falls back to downloading the whole m4s to
+  %TEMP%\dmsbili_play.m4s (wininet, Referer+PC UA) and opening the local file.
+- RGB32 output -> nearest-neighbour letterbox into 480x800 FB, paced by sample timestamps;
+  any key / mouse click / ESC stops playback (WM_KEYDOWN/WM_LBUTTONDOWN + message pump in loop).
+- build: i686-w64-mingw32-gcc -std=gnu99 -O2 -DBILI_EMBED_FONT -mwindows -static -s -o the-damn-small-bili-win.exe gui.c font16_win.o -lgdi32 -luser32 -lwininet -lwinhttp -lws2_32 -lmfplat -lmfreadwrite -lmfuuid -lole32 -loleaut32 -lshlwapi -luuid -ladvapi32 -lm
+
+--- play_urls fix (win "failed: no avc1 stream") ---
+api.bilibili.com/x/web-interface/view now serves an anti-crawl HTML page for this UA -> cid parse failed -> NULL.
+- cid now comes from /x/player/pagelist?bvid= (works), view kept as fallback.
+- 3-tier playurl: wbi-signed -> unsigned legacy (fnval=16) -> platform=html5 (durl mp4).
+- parse_play_json: avc1 filter must stay inside the same object (compare against next baseUrl, not a char limit);
+  added durl {"url":...} fallback.
+- on total failure the screen now prints which call failed + first ~500 chars of its body (g_play_diag).
+
+--- Authenticode signature (legacy test self-signed cert, removed) ---
+exports public cert to the-damn-small-bili-cert.cer (users can import it into 受信任的发布者 if they want)
+NOTE: self-signed -> not a trusted CA, Windows/360 still show unknown publisher warnings; only real fix is an OV/EV cert or 360 false-positive appeal.
+
+--- cid 32-bit overflow on Windows (playurl -404 啥都木有) ---
+Bilibili cids are now 11 digits (e.g. 44554912417 > 2^31). Windows long is 32-bit -> atol() truncated it
+(e.g. 44554912417 -> 1605235457) so every playurl answered {"code":-404,"message":"啥都木有"}.
+Fix: jnum() returns long long (atoll), g_cur_cid/g_rv_cid/play_urls cid_want all long long, %lld in URLs.
+(Android Java side already used long = 64-bit.)
+
+--- signature round 2: 2-level cert chain + dual (SHA1 + nested SHA256) ---
+osslsigncode sign -h sha1 ... -out s1.exe ; osslsigncode sign -h sha256 -nest -in s1.exe -out s2.exe
+(SHA1 primary so Win7 without KB3033929 still validates; nested SHA256 for modern Windows)
+deliver exe + root .cer; user must import root cert or Windows shows 未知发布者/无法验证发布者
+
+--- win: fMP4 dash hangs Win7 MF -> use html5 progressive mp4 ---
+Win7 MF MPEG4 source stalls forever on fragmented mp4 (m4s): app "无响应" in MFCreateSourceReaderFromURL.
+PLAT_WIN: play_urls first asks platform=html5&high_quality=1 -> durl single progressive mp4 (ftyp isom+moov at front,
+~7.9MB 360p, avc1+aac). download to %TEMP%\dmsbili_play.mp4 then MF opens it locally.
+Also fixed win_dl_file Referer header length bug (29 -> sizeof-1: header was truncated to "Referer: https://www.bili").
+
+--- list_load parsed the wrong item for the popular feed ---
+popular JSON puts "bvid" at the END of each item (after title/pic/owner/stat points etc), search puts it near the front.
+old list_load found "bvid" then searched FORWARD for title/pic/owner -> popular rows showed the NEXT item's title/cover/uploader
+with the previous item's bvid => clicking "AAA's video" played another video.
+fix: json_obj_end() (brace/string aware) cuts the whole item object between {"aid": or {"type":"video" (inside data.list / data.result)
+and parses bvid/title/pic/author|owner.name/duration inside that slice only. verified on Linux: popular 15 items & search 17 items all match.
+
+--- win window scaling: the 480x800 phone layout is now fitted to the desktop ---
+bak_open(): work area via SystemParametersInfo(SPI_GETWORKAREA), scale = min(w*0.94/480, h*0.92/800) clamped 0.5..3,
+client = 480*scale x 800*scale, centered, WS_THICKFRAME+WS_MAXIMIZEBOX, WM_SIZING locks 3:5 aspect.
+win_blit(): StretchBlt memdc(480x800) -> client (COLORONCOLOR at 1x/2x/3x, HALFTONE otherwise).
+win_mouse(): client px -> logical 480x800 coords for tap/swipe.
+FB stays 480x800; FBW/FBH unchanged everywhere else.
+--- fix: maximized window squashed to a flat strip ("Russia ratio") ---
+win_view(): fit 480x800 (3:5) inside client, centered, black bars around; win_blit letterboxes + FillRect black,
+win_mouse maps against the fitted rect. Maximize no longer stretches non-uniformly.
+--- fix: flicker (screen blinking, UI and video) ---
+win_blit now composes copy(black bars)+scaled frame into a cached client-sized back buffer (g_bdc/g_bdib)
+then does one BitBlt to the window. Previously every present did FillRect(whole client black)+StretchBlt
+straight on the window DC, which flashes black on win7 without DWM composition.
+--- win: real keyboard input + login (QR) + smoother playback ---
+WM_CHAR/ WM_KEYDOWN: physical keyboard types into search (UTF-8 incl. IME via WM_CHAR, surrogate pairs handled),
+Backspace deletes one char, Enter searches; typing on list screen jumps straight into search; ESC backs out of search/settings.
+Login: settings sheet now has 登录（扫码）/ 退出登录 row. login_begin() gets qrcode url+key from passport-login/web/qrcode/generate,
+draw_login() renders it with built-in QR encoder (qr.h logic inlined: byte mode, ECC M, v6/v8, mask 0, verified byte-identical to
+python qrcode library + decoded by opencv from screenshot). login_tick() polls qrcode/poll every 2s (86101/86090/86038/0),
+on success InternetGetCookieExA(HTTPONLY) grabs SESSDATA/bili_jct/DedeUserID -> saved to %APPDATA%\the-damn-small-bili.cookie;
+cookie sent on every api_get/win_dl_file/proxy request; boot_api loads cookie and reads uname from nav.
+Playback stutter: win_blit now always COLORONCOLOR (nearest) instead of per-frame HALFTONE StretchBlt; MF loop drops drawing
+when more than 90ms late (keeps pacing, skips frame) instead of falling further behind.
+--- login: account + password tab, verification page ---
+Login screen now has two tabs: 扫码登录 | 账号密码. Password tab: username + password fields with physical keyboard
+(Tab switches field, Enter submits, Backspace edits, ASCII only), masked password.
+Flow: GET x/passport-login/web/key (salt+1024-bit RSA pubkey) -> PKCS#1 v1.5 type 2 encrypt(salt+password) -> base64 ->
+POST x/passport-login/oauth2/login with appkey=1d8b6e7d45233436 sign (md5 of urlencoded sorted params + appsecret).
+RSA bignum modpow verified: python rsa decrypts our ciphertext back to the plaintext for several test keys.
+Response code 0: cookies parsed from data.cookie_info.cookies (SESSDATA/bili_jct/DedeUserID/..) -> saved, nav check -> 登录成功.
+-629 wrong password, -653 empty, -662 timeout shown inline.
+ST_VERIFY page: mode 1 = server returned -105 / captcha needed (bilibili now enforces Geetest slide captcha BEFORE password login on
+this endpoint: data.url = h5/project-msg-auth/verify?ct=geetest...). Shows server message + explanation + buttons 重试密码登录 / 去扫码登录.
+mode 0 = risk control asks for SMS code (tmp_token/request_id present): code input (digits via keyboard), 发送验证码 -> safecenter/captcha/pre
++ common/sms/send, 确认 -> safecenter/login/tel/verify -> exchange_cookie -> SESSDATA/bili_jct/... parsed from returned url -> logged in.
+LIMITATION: both geetest (slide puzzle) and the SMS-send step require passing Geetest validate/seccode, which this self-drawn client cannot
+produce; in practice bilibili currently returns -105 for password login from this IP, so the password tab lands on the 需要验证 page and the
+working login remains QR scan (same account).
+Also fixed linux test path: api_post called sh(cmd) where cmd contained % -> sh treated it as format string; now sh("%s", cmd).
+
+=== 2026-12-19 IE 极验验证窗口 ===
+- 密码登录 -105 时保存 data.url（B 站 h5 极验验证页），验证页改为“打开验证窗口 (IE)”/“刷新验证”/“去扫码登录”。
+- 内置 localhost 服务（复用 px 线程）：/verify 输出包装页，用 iframe 载入 B 站验证页并监听 iframe 的 postMessage（网页版 BiliJsBridge 在 iframe 里会把 secure.captcha 的结果 post 给顶层），拿到 gee_lot_number/gee_captcha_output/gee_pass_token/gee_gen_time 或 gee_challenge/gee_validate/gee_seccode + recaptcha_token 后回传 /vres；/vclose 记录关闭。
+- 用 ShellExecute 启动 iexplore.exe 打开 http://127.0.0.1:<port>/verify?u=...（IE 失败则退回默认浏览器）。
+- pw_login_post：登录参数改为按 key 排序后统一 url_encode 再 md5(qs+secret) 签名，并合入验证码字段；pw_submit 收到 /vres 自动重登：0 成功写 cookie，-629 回密码页提示账号或密码错误，-105 刷新 url 并提示重新验证。
+- 链接新增 -lshell32；Linux/安卓语法检查通过；Chromium 实测 B 站验证页可在 iframe 内正常渲染极验拼图，包装页 postMessage 捕获逻辑实测可回传 /vres。
+=== 2026-12-19 验证窗口改用现代浏览器 ===
+- 用户 Win7 的 IE 打开 localhost 包装页后 iframe 全黑（IE 版本老/TLS 不支持，跑不动 B 站 h5 验证页）。
+- verify_open_ie 改为依次探测本机 Edge / Chrome / 360安全/极速浏览器 / QQ浏览器 / Firefox，Chromium 系用 --app=<url> --window-size=460,780 打开独立窗口；都找不到再走系统默认浏览器打开，最后兜底 iexplore。按钮文案改为“打开验证窗口”。
+=== 2026-12-19 图标 + 防“未响应” ===
+- app.ico（黑底像素播放三角+蓝条，16/32/48/64/128/256）+ app.rc，windres 编进 exe；WNDCLASSEXA 设置 hIcon/hIconSm，任务栏/标题栏/资源管理器都有图标。
+- WinINet 全部加超时（连接 4.5s / 发送 9s / 接收 9s），win_http/win_http_post/win_dl_file 读取循环里 ui_pump() 泵消息，期间 g_net_block 屏蔽鼠标键盘重入。
+- 列表封面改为后台线程 thumb_thread 异步下载（下载完 InvalidateRect 触发重绘），UI 线程 thumbs_step 在 Windows 上直接返回 0，不再同步等网络；列表刷新用 g_th_gen 代次防止串图。
+- 链接加 /tmp/app_win.o（windres 产物）。
+=== 2026-12-19 中文搜索修复 ===
+- 根因1：Windows 窗口是 ANSI（RegisterClassA/WM_CHAR 收 GBK 字节），中文输入法提交的汉字被当成单字节塞进 UTF-8 → 查询词变乱码。改为 Unicode 窗口（WNDCLASSEXW/RegisterClassExW/CreateWindowExW/DefWindowProcW），WM_CHAR 直接拿 UTF-16，q_put_utf16 转 UTF-8，中文搜索词正常。
+- 根因2：请求 UA 是上古 “Android 4.1.2; GT-S7562C”，配上 buvid3/buvid4 cookie 触发 B 站搜索风控，只返回 {"v_voucher":...} 没有 result。UA_M 改为桌面 Chrome 120 UA；若响应仍是 v_voucher 无 result，再不带 cookie 重试一次。
+- Linux 离屏实测 keyword=猫：20 条结果，标题/UP 主中文渲染正常（截图为证）。
+=== 2026-12-19 播放中点一下不再误触列表 ===
+- 播放中点鼠标：WM_LBUTTONDOWN 置 g_win_stop=1 退出播放，但随后 WM_LBUTTONUP 到达时 state 已经是 ST_LIST，于是被当成列表点击去播放大拇指下的另一个视频。
+- 新增 g_click_stop：在 ST_PLAY / ST_LOADING 下的按下标记，对应抬起直接吞掉，不再调用 tap()。
+
+== 补差距 1-4：声音 / 播放控件 / 画质 / 弹幕 ==
+- 声音：新增 aud_thread（Media Foundation 解音频 PCM → waveOut，4 个 32KB 缓冲，独立线程）；本地临时 mp4 打开视频的同时开音频；暂停/恢复用 waveOutPause/Restart；拖动/快进用 SetCurrentPosition + waveOutReset；退出 Reset/Close。链接 -lwinmm。
+- 播放控件：点一下视频弹出顶栏（返回）和底栏（进度条 + 时间 + 播放/暂停 + 停止 + 清晰度）；4 秒无操作自动隐藏；进度条可按住拖动，松手 seek（视频 SetCurrentPosition + 音频同步 seek）；键盘 空格=暂停，←/→=±10 秒，ESC=退出。
+- 画质：g_qn 默认 64(720P)，点“清晰度”在 360P/720P/1080P 间切换并重新解析 playurl 重播（未登录 html5 最高实际 720P，选 1080P 会自动回落到服务器给到的档位）。
+- 弹幕：进入播放即后台线程拉 comment.bilibili.com/<cid>.xml；自带 raw-deflate 解码器（支持 stored/fixed/dynamic Huffman，已与 Python zlib 输出逐字节比对一致）；解析 <d p="..."> 时间/颜色/文本并解 XML 实体；按时间轴 105px/s 从右向左滚动渲染（黑描边+原色），最多同时约 26 条轨道。播放时逐帧叠加在画面上。
+- 修复：在玩家态按下鼠标、但播放恰好结束后松开，不再误触列表点击。
+- 构建：i686-w64-mingw32-gcc ... 增加 -lwinmm；双签同前。exe 544,600 B，MD5 943e44fa9cf46636efb235d8fccd3bdf。
+
+== 补差距 5：详情页 + 评论 + 二级回复 ==
+- 列表点条目不再直接播，先进详情页：封面 480x270（Media Foundation 无关，stbi 解码 + 居中裁剪缩放）、标题、UP 名、发布日期、播放/弹幕/点赞/投币/收藏/评论数（万/亿缩写）、最多 6 行简介；[播放] 大按钮、[评论]、[返回]；详情在 Windows 上由后台线程拉 x/web-interface/view（不卡 UI），加载失败可点重试，ESC 返回。
+- 播放器顶栏右上角新增 [详情] 按钮：播放中可直接跳详情；从详情播放结束回详情，从列表直进播放回列表（g_play_back）。
+- 评论页：标题显示总数；x/v2/reply/wbi/main（自带 wbi 签名：mode=3&oid&pagination_str={"offset":".."}&plat=1&type=1&web_location=1315875&wts，按 key 排序、去掉 !'()* 后 urlencode，拼 g_wbi 取 md5 → w_rid）翻页，游标 cursor.is_end / pagination_reply.next_offset；失败回退 legacy x/v2/reply（游客仅给 3 条热门评论，页脚提示“未登录只能看热门评论，登录后看全部”；带 SESSDATA 登录后走 wbi 可翻全部页）。自动折行（最多 5 行）、显示赞数、条数；滚动到底自动加载下一页，底部有“加载更多/加载中/没有更多了”；点有回复的评论进入二级回复页（x/v2/reply/reply?root=&type=1&oid=&pn=&ps=20&sort=2），返回恢复父列表。
+- 弹幕/评论/详情均离线渲染验证截图（/tmp/detail.png /tmp/comments.png /tmp/subreplies.png）。
+- exe 559,448 B，MD5 5ff6698c1175f7896a163052fde929a0，双签验证通过。
+
+== 缓存离线 + 倍速 + 音量 + 弹幕开关 ==
+- 离线缓存：播放下载完成后 MoveFileEx 到缓存目录 %APPDATA%\the-damn-small-bili\cache\<bvid>_<cid>_q<qn>.mp4，并在同名 .txt 写标题；再次播放同一视频/清晰度直接命中缓存零网络秒开（>50KB 才算有效，损坏/过小自动清掉重下）。清晰度切换因文件名带 qn 会重新下载对应档位并各自缓存。播完不再删文件。
+- 离线缓存页：设置面板新增“离线缓存”按钮 → ST_CACHE 列表（标题/大小/日期时间倒序），点条目直接本地播放（同样有暂停/进度/倍速/音量/详情/弹幕，clear背地显示“本地播放”），右侧[删除]逐条删，空状态有提示，返回回到设置面板。文本截断新增 utf8_snip 修掉此前顶栏标题中文被截空的 bug。
+- 倍速：SPEEDS={0.5,0.75,1.0,1.25,1.5,2.0}，控件栏[倍速]循环切换；视频端按 due=t0+(ts-base)/(10000*speed) 重排节奏（切换时重置计时不丢帧）；音频端 waveOutSetPlaybackRate（16.16 定点，驱动不支持时会保持原速，部分声卡可能变调）。
+- 音量：g_volume 0..100（步长10），控件栏[音量-][音量+] 调 waveOutSetVolume；倍速/音量都同步到音频线程（g_aud_apply）。
+- 弹幕开关：控件栏[弹幕 开/关]，关掉后重绘干净底帧不再叠加；同时把底帧快照改为在弹幕绘制前保存，拖动/弹幕切换/暂停时叠加重绘不会再叠出重影。
+- 播放器底栏重排：进度条 y=664，信息行显示 时间/倍速/音量/暂停态，第一排 [暂停/播放][停止][倍速 x][清晰度/本地播放]，第二排 [音量-][音量+][弹幕 开/关]。拖动进度条热区 y=650..692。
+- 离屏验证 /tmp/cache.png /tmp/settings.png。exe 568,664 B，MD5 4f2ee0fd03d2bb88a845b858e358befc，双签通过。
+
+== 列表分页 + 剪贴板BV + 本地历史记录 ==
+- 列表分页：MAXI 24→120；list_load_ex(json, append) 支持追加；do_load_more 按 g_page_mode 拉 popular?pn=N+1 或 wbi search page=N+1（带 v_voucher 无 cookie 重试）；滑到底部附近（距底 260px）自动加载下一页并在底部显示“加载中/上滑加载更多/没有更多了”，去重无需清空滚动位置；封面线程范围 8→60。
+- 剪贴板 BV：Windows 启动时读剪贴板（OpenClipboard/CF_UNICODETEXT），找到 BV+10 位字母数字直接打开该视频详情页；剪贴板里是链接或分享文案都行。
+- 本地历史记录：详情页打开即记录（bvid/时间/标题/UP/封面，同 bvid 去重提前，最多 100 条），存 %APPDATA%\the-damn-small-bili\history.tsv（Linux 离屏在 ~/.cache/dmsbili）；设置面板新增“历史记录”入口 → ST_HISTORY 列表（标题/UP/时间，可滑动，右上角清空，点条目进详情）。
+- utf8_snip 截断上限调大适配中文（历史 78B/缓存 76B/播放器顶栏 60B）。
+- 离屏验证 /tmp/history.png /tmp/list_more.png /tmp/settings2.png。exe 字节数/MD5 见下。
+- exe 575,320 B，MD5 8f08ba65ce1b58253fc71213121d3439，双签通过。
+
+== 剩余功能合集：账号交互 + 分P/合集 + 字幕 + 长按菜单 + 关注列表 ==
+- 账号交互（详情页新增一排按钮：点赞/投币/收藏/关注UP）：POST 走 api_post_web（Referer www.bilibili.com + Cookie buvid3/buvid4/g_cookie + csrf=bili_jct）。
+  * 点赞 x/web-interface/archive/like bvid&like=1；投币 x/web-interface/coin/add multiply=1；收藏先 GET x/v2/fav/folder/created/list-all?rid=<aid>&type=2 取第一个收藏夹 id 再 POST x/v3/fav/resource/deal add_media_ids；关注 x/relation/modify fid=<owner.mid>&act=1。
+  * 未登录/缺 bili_jct/接口报错均在按钮下方显示黄色提示文字（已实测未登录提示“请先在设置里登录”）；有账号的写操作需 Win7 实机验证。
+- 分P / 合集：dt_fetch 解析 view.pages[] 与 ugc_season.episodes[] 到 g_pages[]；详情页右上角出现“选集 N”按钮 → ST_PAGES 选集页（时长、当前集高亮、可滑动）；同 BV 分P直接带 g_play_cid 播放并加载对应弹幕/字幕，合集其他 BV 直接进其详情。
+- 字幕（CC）：播放时 sub_kick 拉 x/player/v2?bvid=&cid= → data.subtitle.subtitles[0].subtitle_url → 下载 JSON 解析 body[]（from/to/content）到 g_sub[]；sub_draw 按播放进度在画面底部（615~635 区域上移）黑底白字居中显示，自动折行最多 4 行；与弹幕统一走 ply_subs()，暂停/拖动/切弹幕重绘时同步重画。游客或无 CC 的视频不会加载到字幕。
+- 列表长按/右键菜单：列表项长按 >520ms 或右键弹出底部菜单：复制标题 / 复制BV号 / 复制链接 / 进入详情 / 取消；复制用 CF_UNICODETEXT（clip_set）。wndproc 只设 g_pending_menu 标志，主循环 hit_list 定位后置 g_item_menu 重绘，ESC 或点空白关闭。
+- 关注列表：设置面板新增“我的关注”入口（ST_FOLLOW），GET x/relation/followings?vmid=<nav.mid>&pn=1&ps=50 解析 uname/sign；每行右侧“取关”按钮 POST x/relation/modify fid=<mid>&act=2；未登录提示登录。
+- 设置面板增至 5 按钮（登录/离线缓存/历史记录/我的关注/关闭），面板高度 280。
+- 离屏验证 /tmp/f_detail2.png /tmp/f_pages.png /tmp/f_menu.png /tmp/f_follow.png /tmp/f_settings.png。
+- exe 590,680 B，MD5 17fccef38262dee1ac33ece94e512f12，双签通过。安卓 NDK 不在本机，APK 未同步。
+
+== 安卓 APK 同步（2026-12-19） ==
+- 打开 PLAT_ANDROID 对桌面模块的编译：公共声明移出 #ifndef PLAT_ANDROID；Android api_get 带 g_cookie，新增 j_http_post → Java BiliActivity.httpPost(url, body, headers)（HttpURLConnection POST + Cookie/Referer）；补 login_load_cookie 安卓空桩（未实现安卓登录）、v_voucher 重试分支走 j_http。
+- Android render()/tap()/滑动/返回键接入详情页、评论及二级回复、离线缓存、历史记录、选集(分P/合集)、长按菜单（长按未做，安卓用返回键/列表页无右键）、我的关注；Android play_item 支持 g_play_cid 选分P；android_main chdir 到 /data/data/org.damnsmall.bili/files 并设 HOME，使缓存与历史可写。
+- 安卓播放器仍为 Java MediaPlayer（无弹幕/字幕/音量倍速/本地缓存下载落盘逻辑仅走原有流式路径）；账号写操作同桌面需登录且未实测。
+- APK 684,640 B，MD5 1ddfe87a2b2ca50057a61cdc9dd559cf，v1+v2+v3 校验通过，含 arm64-v8a + armeabi-v7a。
+- exe: Android 登录(WebView 内置登录页抓 SESSDATA/bili_jct 存 SharedPreferences, C 侧 nativeSetCookie 同步 g_cookie 并拉 nav 取 uname/mid；设置面板新增登录/退出按钮)、播放器顶栏新增倍速循环(0.5~2.0x, API23+ setPlaybackParams)与音量-/+(双 MediaPlayer 同步，暂停/seek 双轨同步)。弹幕/字幕/缓存下载/安卓端桌面级覆盖层未做。
+- Android 重写补齐：弹幕+CC 字幕 (OverlayView: comment.bilibili.com raw-deflate 解压解析 + player/v2 subtitles + body JSON, PxFont 滚动绘制/底部字幕)；离线缓存（播放时后台下载视频/音频轨 → MediaExtractor+MediaMuxer 合并 mp4 到 files/<bv>_<cid>_q64.mp4 + 同名 txt 标题；设置→离线缓存列表 C ST_CACHE，点击走 Java playLocal 本地 MediaPlayer 播放）；设置面板新增离线缓存/历史记录/登录退出按钮；JNI: nativeOpenCache/nativeOpenHistory/playLocal。APK 696,928 B MD5 9a2c3cc32bf2a3b4c76224afffd2d5b5。
+- 新增 关注动态(ST_DYNAMIC): 设置面板新增入口(桌面 6 按钮/安卓 LangView 新增行, JNI nativeOpenDynamic)。dyn_open 调 x/polymer/web-dynamic/v1/feed/all?type=all&page=1&features=itemOpusStyle (api_get_ua UA_D)，解析 items[] 的 module_author.name/pub_time、module_dynamic.desc.text、archive.bvid/title 或对象内首个 bvid；列表 96px 行(作者·时间/文本/视频[BV]标题/详情>)，滑动，点视频条目进 detail_open；未登录/报错/空列表提示；ESC/返回键回设置。桌面 exe 与 APK 同步重打。APK 701,024 B MD5 c2da9754b34b19a1aacf30a9c3504c12。
+- Win exe 594,776 B，MD5 3bfe694dc193723cb7c4f54e853153d1，双签通过。
+- 新增 消息中心 ST_MSG（设置面板第7按钮/安卓 LangView 行，JNI nativeOpenMsg）：x/msgfeed/unread 未做；三标签 回复我的(x/msgfeed/reply)/@我的(x/msgfeed/at)/收到的赞(x/msgfeed/like): 解析 items[]→user.nickname / users[0].nickname+counts / item.source_content / item.title / item.uri 取 BV / reply_time|at_time|like_time 转 MM-DD HH:MM；行 92px，点有 BV 的条目进详情；未登录/空/错误提示；ESC/返回回设置。Win exe MD5 见下；APK 709,216 B MD5 d021c0b64b79c60c28056f01ebb2e070。
+- Win exe 600408 B，MD5 d46b54241466302177ec028259f37dd9，双签通过。
+- 评论互动（桌面+安卓共用）：Cm 增 liked/hated/mine；解析 member.mid==g_my_mid；评论区每行底部 [赞 N][踩][删除(仅自己)] 点击：POST x/v2/reply/action(action=1/0) 与 x/v2/reply/hate(action=1/0) 互斥翻转本地计数，POST x/v2/reply/del 成功后本地移除；顶部 toast cm_msg 提示已赞/已取消/失败码/请先登录/缺 csrf；点用户名行（前26px）仍进二级回复。Win exe 602,968 B MD5 d901f580542a645865922c6d3472f5f6 双签通过；APK 713,312 B MD5 a2ecc183541d2ff6fcf358e36ef14650。
+- 新增 我的页 ST_MINE（列表顶栏“我的”按钮进入）：头像占位+登录状态/UID+[登录]/[退出]，菜单 离线缓存/历史记录/我的关注/关注动态/消息中心/设置（语言）；子页返回改 mine_back()：从我的进入返回“我的”，从设置进入仍回设置；桌面设置面板砍掉原 6 个长按钮只剩 6 语言+关闭（高 466，不再 792）。新增 验证码登录 第三 tab（g_pw_mode=2）：手机号+6位码输入（WM_CHAR/Tab/Enter 支持）、GET passport-login/captcha?source=main_web 取 token/gt/challenge → 本地 /gt 页面用 gt.0.4.9.js initGeetest v3 滑块 → /vres 回传 challenge/validate/seccode → POST x/passport-login/web/sms/send(cid=1,tel,source=main_web,token…) 得 captcha_key → POST x/passport-login/web/login/sms(cid=1,tel,code,source=main_web,captcha_key,keep=true) → login_grab_cookies(WinINet Set-Cookie)/兜底访问 www 再抓 → login_save_cookie+login_check_nav。Win exe 615,256 B MD5 0efa3efb7d9b17f45b16f7d41fdcf46c 双签通过；APK 721,504 B MD5 13500696481bc64679599c03ee2ffaf1。
+- 验证码发送按钮状态：g_sms_cd=60 秒冷却（sms/send 成功后启动），按钮变“43s 后重发”灰底并逐秒刷新（sms_tick 检测秒数变化触发重绘），等待拼图时显示“等待拼图...”，发送中“发送中...”，冷却内点发送提示请等待 N 秒；Win exe 见下，APK 同步。
+- Win exe 615768 B MD5 6226c139d89beca0afebdc1f9ad3a1b5；APK 721504 B MD5 b422d3e359047af228cc865b9a04d6c0。
+- 登录页输入框改成真 Win32 EDIT 子窗口（4 个：账号/密码ES_PASSWORD/手机号/短信码，EM_SETCUEBANNER 占位，ES_AUTOHSCROLL，号码限制11/6位；随窗口等比 MoveWindow，字体微软雅黑按缩放）；子类化 ed_proc 处理 Tab 切换/Enter 提交/ESC 返回；WM_CTLCOLOREDIT 统一深色底；WS_CLIPCHILDREN 防父窗口 BitBlt 盖住子窗口；EN 焦点同步 g_pw_focus/g_sms_focus；提交前 login_edits_sync 用 GetWindowTextW 读回 UTF-8；render 里按 state/tab 显示隐藏，登录成功隐藏；搜狗等输入法候选框现在跟光标走。Win exe 见下，APK 同步重编。
+- Win exe 620888 B MD5 8e296bb8d7adb953682efdd04e5f4f68；APK 721504 B MD5 074187d0aa1e01ebe0b8d9a07ba1bd84。
+
+[2026-12-19 16:43] 搜索输入框改成原生 Win32 EDIT（真输入法候选栏）
+- g_sed: 第5个 EDIT（id=4），列表头复用同一个控件（切到 ST_KBD 时 MoveWindow 到 y62 高46、雅黑22px），WS_CHILD|ES_AUTOHSCROLL + EM_SETCUEBANNER "搜索视频 / BV号 / UP主"，子类化 ed_proc：Enter 同步 UTF-8→do_search()，ESC 回 ST_LIST
+- sed_place/sed_sync_to_query/sed_set_from_query 随 win_view() 缩放；list 头 x46..mine_x()-6 y7 h27，自绘文字在 g_ed_ok 时跳过；虚拟键盘按键/退格/空格仍可用并同步回 EDIT；WM_CHAR 老路径加 !g_ed_ok 守卫
+- exe 622,936 B MD5 b2a575b6bceb63df8cde8107c2dbc178（双签验证 1 Succeeded）
+- apk 721,504 B MD5 010db2a63c532d680b824e5b60a77f33（同步重编）
+
+[2026-12-19 16:50] 桌面版：GDI 矢量字体 + 16:9 宽屏布局（安卓仍 480x800 竖屏）
+- PLAT_WIN 下 text()/text_w()/text_wrap() 改走 GDI（Microsoft YaHei，ANTIALIASED，按 sc 取 16*sc px），画到 32bpp DIB 后灰度 alpha 混合进 FB，不再用 unifont 点阵；弹幕仍点阵
+- 桌面绘制面 1422x800（16:9），窗口按 16:9 适配工作区；非播放状态 StretchBlt 用 HALFTONE 平滑缩放，播放时 COLORONCOLOR
+- 登录/验证码列居中 560px（原生 EDIT 同步 login_form_geo），虚拟键盘键区限宽 60px/键居中并清整屏底，消息中心三 tab 等分宽，详情页操作行/底部按钮居中铺开
+- exe 617,304 B MD5 e23b18c113167a0721a21a72eecf169f（双签 1 Succeeded）
+- apk 725,600 B MD5 e18fcedbda409ca584ee7646c505e57b（480x800 竖屏布局未变，apksigner verify OK）
+
+[2026-12-19 17:02] 评论区底部原生输入框 + 发评论/回复；播放器音量键 + F11 全屏
+- g_cin: 第6个 EDIT（id=5，login_ed_make 子类化），ST_COMMENTS 底部条显示（x22 y FBH-50 w FBW-136 h34），Enter 发送 / ESC 退出；非 WIN 仅显示“仅 Windows 桌面版支持”
+- cin_submit: POST https://api.bilibili.com/x/v2/reply/add（oid/type=1/message/plat=1/csrf，二级回复追加 root/parent=cm_root），成功清空输入、根评论 cm_clear+重载，回复重载当前楼；未登录/空/无 csrf 有 toast
+- 三连/收藏/关注上一轮起已是真实 POST（archive/like、coin/add、fav/resource/deal、relation/modify）
+- 播放器 VK_UP/VK_DOWN ±5 音量（g_aud_apply），VK_F11 无边框全屏切换
+- exe 621,912 B MD5 f9c636aefc8fb6a393aac419437d997a（双签 1 Succeeded）
+- apk 725,600 B MD5 61fd04b4fcf52d742a22de0c730323d7（verify OK）
+
+[2026-12-19 17:05] 我的收藏页（ST_FAV）
+- “我的”菜单加第7项置顶“我的收藏”，7行 y=190+i*64；ST_FAV 文件夹列表→条目列表→点条目进详情，右侧“取消”按钮 POST x/v3/fav/resource/deal(del_media_ids=folder, rid=aid) 成功后本地移除
+- 接口：x/v3/fav/folder/created/list-all?up_mid= / x/v3/fav/resource/list?media_id=&pn=1&ps=40&platform=web；未登录/无UID/空夹/错误均有提示；ESC 与安卓返回逐级退
+
+[2026-12-19 17:08] 1x–200x 自由倍速（拖动 + 直接敲数字）
+- g_speed(double 1..200) 取代 6 档 SPEEDS；播放器底栏新增对数刻度滑杆（1x..200x，log 映射，低倍速也好拖），拖动实时生效
+- 倍速数值框（FBW-126..FBW-18, y681..707）点击进入输入态：敲数字/小数点，回车应用，退格删字，ESC 取消，范围钳制 1..200；也可点中间倍速按钮按 1/1.25/1.5/2/4/8/16/32/64/100/200 循环
+- 高倍速策略：≤4x 正常按时间戳解码丢帧；>4x 改为跳步 seek（每帧实时步进 100ms 对应 g_speed*0.1s 的 SetCurrentPosition），避免 200x 时逐帧解码跟不上
+- 音频：≤2x 用 waveOutSetPlaybackRate 变速，>2x 自动静音（声卡硬件变速上限做不到 200x）
+- exe 629,592 B MD5 dec86412c10777fbafe5fb30b820de21（双签 1 Succeeded）；apk 733,792 B MD5 1ac2ef8f5720e3aa0f3fdc71af60fa50（verify OK）
+
+[2026-12-19 17:10] 200x 倍速改为设置解锁，默认上限 2x
+- g_spd_unlock 默认 0：滑杆/数字输入/循环档全部钳制在 1..2x；设置面板语言列表下新增“解锁 200x 倍速：关（默认最高 2x）”开关，打开后才放开到 200x，滑杆刻度与提示同步切换
+- 开关与语言一同写入 dmsbili.lang（第二字段），重启保持；关闭解锁时 g_speed 立即回落到 2x
+- 注：安卓端设置页仍是 Java 旧列表，此开关只在 Windows 桌面端设置里
+
+[2026-12-19 17:46] 发弹幕 + 按钮圆角
+- 播放器底栏第二排新增“发弹幕”按钮（x350..460 y756..792）：需已登录且有 cid；点击自动暂停、底部弹出原生 EDIT（id=6，g_den，Enter 发送 / ESC 取消），右侧“发送”按钮可点
+- dm_submit: POST https://api.bilibili.com/x/v2/dm/post form type=1&oid=cid&msg&bvid&progress(当前播放毫秒 g_ply_cur_ms)&mode=1&fontsize=25&plat=1&pool=0&color=16777215&csrf；成功清空并 toast“弹幕已发送”，失败显示服务端 message(code)
+- fill() 自动给按钮/卡片类矩形（h>=20 w>=32 h<=160 w<=FBW-4）加 7px 圆角，进度条/分隔线/全宽条保持直角
+- 环境：容器被重置过，重装 mingw-w64/osslsigncode（apt 已切清华源）；NDK 用 android-sdk/ndk/25.2.9519653，android-33-2 jar 重编 APK
+- exe 634,712 B MD5 d5e8718cd917a32f7fcfb8edee951916（双签 1 Succeeded）；apk 717,408 B MD5 12c2af0bd7905126c66ebfe05ecb7e0e（v1/v2/v3 verified）
+
+[2026-12-19 17:50] 播放器暂停界面重做（B站风格皮肤）
+- 去掉整块黑底、蓝线和一排灰方框按钮；上下改为半透明渐变遮罩（shade_rect），底层视频仍可见
+- 顶部：仅白色返回箭头 + 标题 + 圆角半透明“详情”药丸；底部：粉色 #fb7299 细进度条 + 白/粉双色圆点 knob + 当前/总时长 + 已暂停提示
+- 中央：粉色圆形大播放键（暂停时白色三角；播放中显示白色圆环暂停图标），点击中央圆可切换暂停/播放
+- 底栏图标化：粉色圆形播放/暂停、圆底停止■、圆形音量−/＋（中间显示 音量 xx%）、胶囊形弹幕开关（开=粉色高亮）、粉色主按钮“发弹幕”、右侧倍速胶囊与清晰度胶囊
+- 倍速滑杆改细线+圆点 knob，数值胶囊粉色高亮；输入弹幕时底部弹出深色输入条+粉色发送按钮
+- 事件命中区域同步更新（拖动条 y712-740、倍速行 y656-706、底栏 y750-800、中央圆、顶部返回/详情）
+- exe 636,760 B MD5 1cca53581fba4b9d52e9f474b97ff9bf（双签）；apk 717,408 B MD5 e33a57c2b4b2d3d7452cd27a86382faa
+
+[2026-12-19 18:00] 播放性能优化（卡顿修复）
+- mf_try_open 改为优先向 H.264 解码器要原生 NV12，跳过 MF 的 RGB32 视频处理器转换阶段；自写 NV12→RGB + 缩放单遍合并（整数 BT.601 系数，与 ffmpeg 参考对比平均误差 0.57/255）；NV12 不支持时自动回退旧 RGB32 路径
+- mf_blit 缓存 X/Y 最近邻映射表，去掉每像素一次 64 位除法；全屏铺满时不再先清整屏再覆盖
+- dm_draw 去掉每帧每条弹幕的 GDI text_w 测量，按字形步进直接算宽度
+- exe 638,808 B MD5 408aec77fdc4286ee3fc6c3115437df8（双签）；apk 717,408 B MD5 6ed2179a6d381d6063e6eea86107495b
+
+[2026-12-19 18:05] 播放器优先使用第三方解码器（DirectShow / K-Lite LAV），MF 兜底
+- 新增 DirectShow 后端 win_ds_play + win_mf_play 本地文件入口前先试 ds_open（FILE: 缓存/本地/下载完成后的文件）
+- ds_open 仅在检测到 Video Compressor 分类中存在 LAV / ffdshow / K-Lite / FFmpeg / CoreAVC 等第三方解码器时启用（可用环境变量 DMSBILI_DS=1 强制尝试）；没装则完全走原 Media Foundation，行为不变
+- 图结构：源滤镜视频输出引脚 -> IGraphBuilder::Connect（自动插入 LAV 等已注册解码器）-> SampleGrabber（优先 NV12，失败再 RGB32）-> NullRenderer；BufferCB 单帧握手 ev_free/ev_ready 提供背压，主线程沿用原 ply_events/ply_overlay/弹幕/字幕/暂停/拖动/倍速/技能切换逻辑与 MF 音频线程
+- seek/倍速跳转：Stop -> IMediaSeeking::SetPositions -> Run；退出/切换清晰度/详情均 ds_cleanup 释放全部 COM 与事件
+- 任何一步失败（无第三方解码器/连图失败/尺寸取不到）立即回退原 MF；仍需注意 32 位 K-Lite/LAV（本 exe 是 i686）
+- 新增链接库：-lstrmiids -lquartz；头文件 dshow.h/qedit.h/dvdmedia.h（NO_DSHOW_STRSAFE）
+- exe 665,088 B（未签名前 raw）；签名后见最终交付
+最终：exe 670552 B MD5 085189e75d1c9d4fa22546e30b62d9f3；apk 717408 B MD5 28a7d4e452489c63c7e519b6d3534ad1
+
+[2026-12-19 18:17:18] 修复短信验证码不发送：Windows api_post 补全 Cookie(buvid3/buvid4/g_cookie)+Origin；sms_submit 从登录返回 JSON 解析 cookie_info 落盘。
+exe 670552 B MD5 b6d72c4a689441f2343beca0c0f1c710；apk 717408 B MD5 409ee512895135769446a3b08c630ab0
+
+[2026-12-19 18:27:05] 短信验证码二次排查：/gt 页面改为每次从本地 /gtcap 现取新 token+challenge（避免极验 old challenge 过期），自动触发拼图、加刷新拼图按钮、页面实时日志；sms_send_with 落盘 %APPDATA%\dmsbili-sms.log 记录请求体与B站原始返回。
+exe 673112 B MD5 e85b15ad9d3c8f58d0f16111eb3e35df；apk 717408 B MD5 690bbe16ded9c7acabcac8348be5b8d6
+
+[2026-12-19 18:33:34] 短信回传协调修复：/vres 请求等待 UI 处理真实短信结果并回传 JSON 给页面显示；sms_tick 不再依赖当前 tab 状态，收到回传即处理；页面 sent 防重入避免重复回传；页面日志输出 vres JSON 与 B站结果。
+exe 674648 B MD5 7a035068b0162b0d451625a40fe0beee
+
+[2026-12-19 18:36:24] 短信回传彻底解耦：/vres 由本地服务线程直接解析并同步执行 sms/send，再把 B站原始结果 JSON 回给页面；不再等待 UI 主循环消费标志；sms_send_with 支持工作线程调用（on_ui 保护渲染），新增 g_sms_ui_dirty 唤醒重绘。
+exe 675160 B MD5 c12d944f4d794329e2f58026edb97da4
+
+[2026-12-19 18:43:25] 修复短信86005：按现行B站网页端登录JS改为 cid=86（原cid=1）并补 go_url；手机号强制清洗为11位大陆号（支持全角数字/去+86/去空格），号码与验证码编辑框仅允许输入数字；修复 login_edits_sync 向短缓冲区写 dst[79] 的越界问题，扩大 g_sms_tel/g_sms_code。
+exe 675672 B MD5 7ae3467d1b71a7314237d5256b04e8cf
+
+[2026-12-19 18:51:28] 新增完整个人中心（我的页重做）：真实拉取 nav（头像/昵称/UID/等级/大会员/硬币）+ relation/stat（关注/粉丝），头像下载裁剪圆形显示；四格数据（关注可点进我的关注，粉丝点开空间）；4x2/2x4 自适应功能网格（收藏/离线缓存/历史/关注/动态/消息/设置/个人空间）；个人空间浏览器打开；退出登录清理资料；窄屏适配；数据异步线程拉取不卡 UI。
+exe 684888 B MD5 40c231b6b2c5ddadeec0e248caea590c；apk 725600 B MD5 f6170cde95e0cb9bfdedcac15011905c
+
+[2026-12-19] 他人主页版：视频详情点 UP 名 / 评论区点用户名进入他人主页（资料卡、关注/粉丝/投稿/获赞、签名与认证、关注/取关、视频列表、浏览器打开空间）；EXE 696152 B MD5 8ea8ac931d9f951ad72435ebe597b223；APK 737888 B MD5 caaa3f227e66f37c9cb1cda836e33762
+
+[2026-12-19] 他人主页视频列表修复：改用公开接口 x/series/recArchivesByKeywords（无 wbi/风控门槛，按 pubdate 返回全部投稿）；EXE 696664 B MD5 521ea819c6046815fa9a7fa10884db66；APK 737888 B MD5 e1a9d3a3366bad754b62080b33cf76f4
+
+[2026-12-19] 首页推荐流版：默认「推荐」= x/web-interface/wbi/index/top/feed/rcmd（登录后按账号大数据推荐，上滑加载下一批、按 BV 去重），顶栏新增「推荐/热门」双标签可切回官方热门；修 owner 对象解析；EXE 698712 B MD5 7f71dd0a6ce76a89aac801bd291095ac；APK 741984 B MD5 d4e57d24096a2054a5010c76cbcdd2f4
+
+[2026-12-19] 顶栏推荐/热门切换修复+底栏：搜索框右移让出左上「推荐/热门」标签（之前被 Win32 搜索框盖住点不到），移除顶栏我的/设置（设置并入我的页网格），新增底部任务栏「首页/我的」；EXE 698712 B MD5 bfc1ebe7f5b35a148d42991c2b039db8；APK 741984 B MD5 8a94badc5f989c26f4fee6d12cd267f5
+
+[2026-12-19] 顶栏改两行：搜索框占第一行，推荐/热门标签独立放在搜索框下方第二行常显（修复 Windows g_ed_ok 时标签不绘制）；TOPH=92；EXE 698712 B MD5 bac3f85554f231d31c10c1e296fdbfab；APK 741984 B MD5 973ffb59bce3f4f14333d19f7050770c
+
+[2026-12-19] 补PE元数据：自签根/叶证书改为 the-damn-small-bili Local；app.rc 增加 VERSIONINFO 和 asInvoker manifest；EXE 700584 B MD5 755ba407169b9932a512ae1070b549c0；APK 未改沿用 973ffb59bce3f4f14333d19f7050770c
+
+[2026-12-19] 自签改为 GitHub 账号：单张自签代码签名证书 CN=xiaowu152 O=github.com/xiaowu152（统一使用 xiaowu152 自签证书）；EXE 698568 B MD5 8d429522b6ec5f5bc811e76207027625
+
+[2026-12-19] 补功能批次：稍后再看（我的页入口+详情页加入+列表移除）、关注/粉丝列表（含他人主页入口）、评论区UP标识、搜索历史、详情操作栏5按钮。
+EXE 707272 B MD5 0b2ba358024ef86f98902d1af8fb052c
+APK 750176 B MD5 8e61e6c8058289f44658760c135e59a6
+
+[2026-12-19] 第二批：评论表情快捷面板、详情页保存封面BMP、设置页启动页(推荐/热门)+默认弹幕开关、Win32崩溃日志+崩溃后可选重启。
+EXE 711368 B MD5 47389577b1bcbe8d9abc6197dbc91a40
+APK 754272 B MD5 6768aa3b0beb14dad852129c9003e24c
+
+[2026-12-19] 增加在线更新：检查 GitHub xiaowu152/the-damn-small-bili 最新 release 的 Windows exe，按资产更新时间对比本机 exe，有更新则下载到临时目录并批处理替换重启，无 exe 资产或已最新则不动。
+EXE 722632 B MD5 f90ac88135582bd15d2ab75c8226c158
+APK 754272 B MD5 12eacbcb0f739b58b1b1e2799914bd20
+
+[2026-12-20] 下载任务管理：详情页操作栏新增「下载」，任务队列持久化到 %APPDATA%\the-damn-small-bili\downloads.tsv；支持排队、单线程下载、暂停/继续、HTTP Range 断点续传、失败重试（重解析地址）、取消清理 .part、实时进度/速度、完成后自动移入离线缓存；离线缓存页右上角「任务 N」进入下载任务页，可播放已完成任务或移除记录。已上传 GitHub release gui-6（exe+apk）。
+EXE 737480 B MD5 ea96629933acbfbd6caa345b797cc74b
+APK 762464 B MD5 cb6edc3c12a79131415fd8d29c1e4707
+
+[2026-12-20] 直播功能（第一阶段）：首页新增「直播」标签，实时热播列表（getRoomList）+ 直播搜索（search/type live），列表显示主播/分区/人气；点击直播间后解析 playUrl（首选 FLV platform=web，回退 m3u8 platform=h5），经 DirectShow + LAV Splitter Source 打开直播流并接入默认音频渲染器；直播 HUD 顶部返回与弹幕开关，下方弹幕栏；弹幕优先 WebSocket（wbi getDanmuInfo token，protover=2 zlib 解压，心跳），失败时回退 gethistory HTTP 轮询。APK 本轮仅含直播列表/搜索，直播播放暂仅 Windows 桌面版。
+EXE 796360 B MD5 1fec64a1808e9d7433bee466619ba448
+APK 766560 B MD5 8aa3f41d560269baf2b23a3380be5089
+
+[2026-12-20] 直播播放修复 gui-8：修正 LAV Splitter Source 打开顺序（先 AddFilter 再 IFileSourceFilter::Load）；直播源输出引脚优先按名称 Video/Audio 选取，不再要求连接前 EnumMediaTypes 能枚举出视频类型；音频引脚逐个尝试 Render；直播模式跳过 ds_ext_available 预检；失败界面不再笼统甩锅 K-Lite，显示具体诊断阶段并写入 %APPDATA%\the-damn-small-bili\live_diag.txt。
+EXE 798920 B MD5 e691aefc8a868d1d54e077cdd8832b7b
+APK 766560 B MD5 8aa3f41d560269baf2b23a3380be5089（同 gui-7）
+
+[2026-12-20] 直播播放修复 gui-9：诊断显示 LAV Load hr=0x80004005、回退 AddSourceFilter hr=0x800C0008 —— 直播 CDN 需要浏览器 UA/Referer，LAV 自带 HTTP 读取器不带这些头被 403。改为直播 FLV 通过本地回环中继（px_serve 补 UA/Referer/Cookie 流式转发）喂给 LAV，本地地址 http://127.0.0.1:port/live.flv；中继失败再试直连与 h5 m3u8；live_open 同时解析 FLV 与 m3u8 双地址。
+EXE 799944 B MD5 202e8ef4862384ca0a7709d5901a7d86
+APK 766560 B MD5 8aa3f41d560269baf2b23a3380be5089（同 gui-7）
+
+[2026-12-20] 直播播放修复 gui-10：有声音、弹幕更新但没有画面且残留“正在打开直播间”——win_live_play 未设置 g_mf_nv12 = g_ds.nv12，NV12 直播帧被 mf_blit 当作 RGB32 处理，因缓冲区大小不足直接 return。补上该赋值后正常出画。
+EXE 799944 B MD5 ee159f980e220100057b7112551708a3
+APK 766560 B MD5 8aa3f41d560269baf2b23a3380be5089（同 gui-7）
+
+[2026-12-20] 直播画面/界面修复 gui-11：①NV12 缩放由最近邻改为双线性插值（mf_blit_nv12），改善窗口放大时的马赛克感；②live_get_playurl 明确请求 qn=10000 原画；③进入直播/直播播放时调用 sed_place() 隐藏原生搜索框 EDIT 子窗口，修复搜索框浮在视频上；④退出直播返回列表时 render() 重绘列表并恢复搜索框。
+EXE 800456 B MD5 68048720c31e925ecb928c598ec330ff
+APK 766560 B MD5 8aa3f41d560269baf2b23a3380be5089（同 gui-7）
+
+[2026-12-20] 直播偏色修复 gui-12：mf_blit_nv12 双线性纵向插值漏乘 yt*256，导致亮度被压到 0~1、只剩色度，画面整体发红/发蓝极暗。改为 ((yt*256 + (yb-yt)*wy)>>16)-16 后亮度恢复。
+EXE 800456 B MD5 3e4670a3f8cc5be43bafde1e5a3c59c0
+APK 766560 B MD5 8aa3f41d560269baf2b23a3380be5089（同 gui-7）
+
+[2026-12-20] 流式播放 + 缓存自动清理 gui-13：普通视频不再整段 win_dl_file 下载到本地再播；无缓存命中时先走本地回环中继 + LAV/DirectShow 流式打开原视频 URL（含 audio pin 渲染，由 graph 出声；暂停用 IBasicAudio 静音、1x 以上静音、>4x 仍 seek 跳帧），失败回退 MF 本地代理流式；删除整段下载分支。启动时 cache_sweep_auto：删除缓存目录里不属于已完成下载任务的旧 .mp4/.part 与 .txt sidecar 及 %TEMP%\dmsbili_play.mp4；显式下载任务（downloads.tsv 中 DL_DONE）保留。
+EXE 800456 B MD5 b261b4be96b5f510bc8988a4b39d7d3c
+APK 766560 B MD5 8aa3f41d560269baf2b23a3380be5089（同 gui-7）
+
+[2026-12-20] 普通视频无声修复 gui-14：①本地中继给 LAV 的 URL 路径由 /s.m4s 改为 /stream.mp4，避免 LAV 把渐进 MP4 当 DASH 分片导致 DS 流式打开失败而静默退回 MF；②MF 流式回退分支之前 tmpfile_used=0 跳过 aud_start 导致必无声，改为流式时 aud_start(localhost URL)，复用独立 MF 音频线程。
+EXE 800456 B MD5 6ffe6def17310850b54cf6cf446f8134
+APK 766560 B MD5 8aa3f41d560269baf2b23a3380be5089（同 gui-7）
+
+=== gui-15 (2026-12-20) ===
+修复：
+1. 新增关于页 / 版本号：窗口标题显示 "the-damn-small-bili gui-15"；设置弹层标题显示 "设置 · gui-15"，底部新增「关于 / 版本」按钮，显示版本 gui-15、构建日期 2026-12-20、平台、作者、仓库。
+2. 设置页卡死修复：旧设置弹层纵向 682px 高，16:9 窗口高度不足时面板溢出窗口，Close 按钮被顶到屏幕外，点不到也无法退出。改成自适应两列网格（6 语言 3 行 + 4 开关 2 行 + 关于/关闭），总高约 342px，任意 16:9 窗口都能完整显示与关闭；窗口尺寸过小时还能自适应压缩。
+3. 无声修复（VOD 流式）：
+   - DS 音频渲染失败时记录 g_ds_audio_ok，自动回退外部音频线程 aud_start(本地代理URL)，不再静默无声；
+   - 移除启动时 IBasicAudio::put_Volume(0)（避免部分音频渲染器把 0 误当静音）；改为 QI 后读取原音量，暂停/倍速>1 用 -10000 静音，恢复时还原原始音量；
+   - DS 音频正常渲染时不再重复启动外部音频线程。
+构建：i686-w64-mingw32 gcc -O2 -DBILI_EMBED_FONT -mwindows -static -s，双签 xiaowu152（sha1+sha256）
+EXE: the-damn-small-bili-win.exe 801,992 B MD5 0b72752dc11507d938e78b2217cb7231
+
+=== gui-16 (2026-12-20) ===
+修复设置页点击错乱/卡死根因：tap() 中 `if (state == ST_MINE) { mine_tap(...); return; }` 排在 `if (g_lang_sheet) lang_sheet_tap(...)` 之前，从「我的 → 设置」打开的设置弹层时，所有点击都被底层 Mine 页吃掉，关闭按钮无效，还可能误触底层网络/页面逻辑导致卡死。现将 g_lang_sheet 模态拦截移到 tap() 最顶部（所有状态通用），并让 VK_ESCAPE 在任意状态优先关闭设置/关于弹层。
+版本号 gui-16。
+EXE 801,992 B MD5 84aa389d2dfa14d0bdca4c4fce43f340
+
+=== gui-17 (2026-12-20) ===
+语言列表地区名规范：繁體中文（中國台灣）、繁體中文（中國香港）。版本号 gui-17；EXE 801,992 B MD5 73e74895924dfa90a7affb7c3435b73f
+
+=== gui-18 (2026-12-20) ===
+国际化补全：新增 i18n_lx.h（311 条 en/ja/ko 映射）与 LX(zh,en) 选词函数；全项目 370+ 处 `g_lang >= 3 ? "EN" : "ZH"` / `en ?` 硬编码二选一改为 LX，日本語/한국어 不再回退英文；设置面板、关于页、播放器覆盖层（详情/倍速/本地播放/已暂停/发弹幕等）也接入 LX。
+版本 gui-18；EXE 836,296 B MD5 59e5028788ccdb36356ba12a03f6b4c8
+
+=== gui-19 (2026-12-20) ===
+繁體中文全面修正：新增 i18n_zh.h（344 条简→繁映射，TW 用 OpenCC s2twp 台湾用词，HK 用 s2hk + 港式用词替换），LX() 在 g_lang=1/2 时查表返回繁體，所有 370+ 处按钮/页面文案不再残留简体字形；补充本地化弹幕发送提示、播放器音量/清晰度/弹幕开关/发送、验证提示、更新错误提示、我的页单字图标、原生输入框提示等。版本 gui-19；EXE 850,120 B MD5 271f9d60102ec3238e3768c41474ffde
+
+=== gui-20 (2026-12-20) ===
+修复在线更新 "GitHub 返回错误: ?"：1) 原判断 jnum(js,"code",0)!=0 在 GitHub 正常响应无 code 字段时返回 -1 导致永远误报错误，改为仅在 code>0 或无 tag_name 且有 message 时报错；2) jstr 现在允许 key 冒号后空白再引号（GitHub REST 返回 pretty JSON 带空格，原 tag_name/name/assets 全部解析失败）；3) assets 数组定位改为匹配 "\"assets\":" 再找 '['，修复 GitHub 带空格 JSON 下找不到 exe 资产。版本 gui-20；EXE 850,632 B MD5 d3b686258226aaa735991e6dd958eb76
+
+=== gui-21 (2026-12-20) ===
+修复在线更新识别成旧版 gui-19：不再用 exe 修改时间/资产 updated_at 比较，改为解析 tag 的数字版本（gui-N）与 APP_VER 比较，只有远端 N 大于本地才提示更新；否则显示“已经是最新版（当前 gui-21）”。同时给 releases/latest 加 ?t=时间戳 + Cache-Control/Pragma: no-cache，绕过 GitHub API/CDN 缓存导致刚发布的新版被旧缓存遮住。EXE 850,632 B MD5 39582ffb9dbce25521a9cc9003494742
+
+=== gui-22 (2026-12-20) ===
+在线更新版本比较通用化：支持多段版本号（gui-21 < gui-22，Release 1.0 < Release 1.0.1，1.0 == 1.0.0）；标签前缀/命名体系改变时（如 gui-21 -> Release 1.0）不再死比数字，改用 GitHub published_at 与 exe 内置编译时间（__DATE__/__TIME__）比较决定是否存在更新，且同体系远端版本更小/相等时绝不降级。EXE 851,144 B MD5 447e9ba89b6e5ae93917a4c5562647a7
+
+=== gui-22 installer (2026-12-20) ===
+新增 NSIS 安装器 installer.nsi，产物 the-damn-small-bili-setup-gui-22.exe：安装到 Program Files\the-damn-small-bili，写入控制面板卸载项、开始菜单/桌面快捷方式，自动关闭正在运行的旧实例；卸载支持选择是否保留 %APPDATA%\the-damn-small-bili 数据。Setup 524,472 B MD5 470893053f0e73092fe83d5c659d3507

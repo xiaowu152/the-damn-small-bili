@@ -5,49 +5,49 @@ on:
   push:
     branches: [main]
     paths:
+      - 'gui.c'
+      - 'i18n*.h'
+      - 'font16.bin'
+      - 'app.rc'
+      - 'app.manifest'
+      - 'app.ico'
+      - 'installer.nsi'
       - '.github/workflows/build-gui.yml'
-
-permissions: write-all
-
-env:
-  SRC: https://legacy-cdn.invalid/s/JEZmzVymXL
-  FONT: https://legacy-cdn.invalid/s/1hsEtp71ET
-  STB: https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
 
 jobs:
   windows-x86:
     runs-on: ubuntu-latest
     steps:
-      - name: fetch sources
-        run: |
-          mkdir -p src out
-          curl -fsSL -o src/gui.c "$SRC"
-          curl -fsSL -o src/stb_image.h "$STB"
+      - uses: actions/checkout@v4
 
       - name: toolchain
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mingw-w64
+          sudo apt-get install -y -qq mingw-w64 binutils-mingw-w64-i686 libz-mingw-w64-dev nsis
           i686-w64-mingw32-gcc --version | head -1
 
-      - name: cross compile
+      - name: build exe
         run: |
-          i686-w64-mingw32-gcc -O2 -static -o out/bili.exe src/gui.c -lgdi32 -luser32 -lm > win.log 2>&1 || echo FAILED
-          tail -n 40 win.log
+          mkdir -p out
+          i686-w64-mingw32-objcopy -I binary -O pe-i386 -B i386 font16.bin /tmp/font16_win.o
+          i686-w64-mingw32-windres app.rc -o /tmp/app_win.o
+          i686-w64-mingw32-gcc -std=gnu99 -O2 -DBILI_EMBED_FONT -mwindows -static -s \
+            -o out/the-damn-small-bili-win.exe gui.c /tmp/font16_win.o /tmp/app_win.o \
+            -lgdi32 -luser32 -lwininet -lwinhttp -lws2_32 -lmfplat -lmfreadwrite -lmfuuid \
+            -lole32 -loleaut32 -lshlwapi -lshell32 -luuid -ladvapi32 -lwinmm -lm \
+            -lstrmiids -lquartz -lz
+          ls -l out/the-damn-small-bili-win.exe
+          md5sum out/the-damn-small-bili-win.exe
 
-      - name: push build log
-        if: always()
+      - name: build installer
         run: |
-          L=$(base64 -w0 win.log)
-          curl -sf -X PUT \
-            -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d "{\"message\":\"win build log ${{ github.run_number }}\",\"content\":\"$L\",\"branch\":\"main\"}" \
-            "https://api.github.com/repos/xiaowu152/the-damn-small-bili/contents/logs/win-${{ github.run_number }}.log" || true
+          cp out/the-damn-small-bili-win.exe ./the-damn-small-bili-win.exe
+          makensis -V2 installer.nsi
+          mkdir -p dist
+          mv the-damn-small-bili-setup-*.exe out/the-damn-small-bili-win.exe dist/
+          ls -l dist
 
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: windows-x86
-          path: out/bili.exe
-          if-no-files-found: warn
+          path: dist/
