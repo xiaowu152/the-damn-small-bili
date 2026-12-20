@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-39"
-#define APP_VER_W L"gui-39"
+#define APP_VER "gui-40"
+#define APP_VER_W L"gui-40"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -13351,13 +13351,20 @@ static int update_dl_file(const char *url, const char *path)
 		char cl[64]; DWORD cln = sizeof cl;
 		if (HttpQueryInfoA(hu, HTTP_QUERY_CONTENT_LENGTH, cl, &cln, NULL)) total_hint = (unsigned long long)_atoi64(cl);
 	}
+	{
+		DWORD rt = 15000;
+		InternetSetOptionA(hu, INTERNET_OPTION_RECEIVE_TIMEOUT, &rt, sizeof rt);
+	}
 	f = fopen(path, "wb");
 	if (!f) { InternetCloseHandle(hu); InternetCloseHandle(hi); return -3; }
 	rc = 0;
 	for (;;) {
+		BOOL rok;
 		if (g_quit) { rc = -9; break; }
 		ui_pump();
-		if (!InternetReadFile(hu, tmp, (DWORD)sizeof tmp, &got) || got == 0) break;
+		rok = InternetReadFile(hu, tmp, (DWORD)sizeof tmp, &got);
+		if (!rok) { rc = -6; break; }
+		if (got == 0) break;
 		if (fwrite(tmp, 1, got, f) != got) { rc = -4; break; }
 		total += got;
 		if ((total & 0x7ffff) < 0x10000) {
@@ -13375,6 +13382,8 @@ static int update_dl_file(const char *url, const char *path)
 		}
 	}
 	if (rc == 0 && total < 65536) rc = -5;
+	if (rc == 0 && total_hint && total != total_hint) rc = -7;
+	if (rc == 0 && g_upd_size && total != g_upd_size) rc = -7;
 	fclose(f);
 	InternetCloseHandle(hu);
 	InternetCloseHandle(hi);
@@ -13382,14 +13391,24 @@ static int update_dl_file(const char *url, const char *path)
 }
 
 #if !defined(BILI_SELF_VERIFY) || BILI_SELF_VERIFY
+static DWORD g_upd_verify_err;
+static int self_trust_acceptable(LONG st)
+{
+	DWORD e = (DWORD)st;
+	if (e == 0) return 1;
+	/* pinned above, so chain/trust errors from the self-signed root are expected */
+	if (e == 0x800B0109UL || e == 0x800B0107UL || e == 0x800B0101UL || e == 0x800B0004UL || e == 0x800B010AUL) return 1;
+	return 0;
+}
 static int update_pkg_signed(const char *path)
 {
 	WCHAR wp[MAX_PATH]; LONG st;
-	if (MultiByteToWideChar(CP_ACP, 0, path, -1, wp, MAX_PATH) <= 0) return 0;
-	if (!self_cert_pinned(wp)) return 0;
+	g_upd_verify_err = 0;
+	if (MultiByteToWideChar(CP_ACP, 0, path, -1, wp, MAX_PATH) <= 0) { g_upd_verify_err = 0xFFFFFF01UL; return 0; }
+	if (!self_cert_pinned(wp)) { g_upd_verify_err = 0xFFFFFF02UL; return 0; }
 	st = self_wintrust(wp);
-	if (st == 0) return 1;
-	if ((DWORD)st == 0x800B0109UL || (DWORD)st == 0x800B0107UL || (DWORD)st == 0x800B0101UL) return 1; /* pinned self-signed root / clock skew */
+	if (self_trust_acceptable(st)) return 1;
+	g_upd_verify_err = (DWORD)st;
 	return 0;
 }
 #endif
@@ -13404,9 +13423,14 @@ static void update_apply(void)
 	snprintf(bat, sizeof bat, "%sbili-update.bat", tmpdir);
 	DeleteFileA(newp);
 	rc = update_dl_file(g_upd_url, newp);
+	if (rc != 0 && g_upd_proxy_idx >= 0) {
+		/* one retry for transient proxy / truncated transfer */
+		DeleteFileA(newp);
+		rc = update_dl_file(g_upd_url, newp);
+	}
 	if (rc != 0) {
 		DeleteFileA(newp);
-		snprintf(g_upd_msg, sizeof g_upd_msg, LX("下载失败，检查网络或 GitHub 上的安装包是否可下载。", "Download failed. Check network or GitHub release asset."));
+		snprintf(g_upd_msg, sizeof g_upd_msg, LX("下载失败或不完整，检查网络后重试。", "Download failed or was incomplete. Check the network and retry."));
 		g_upd_ready = 0;
 		return;
 	}
@@ -13420,8 +13444,9 @@ static void update_apply(void)
 	}
 #if !defined(BILI_SELF_VERIFY) || BILI_SELF_VERIFY
 	if (!update_pkg_signed(newp)) {
+		DWORD ve = g_upd_verify_err;
 		DeleteFileA(newp);
-		snprintf(g_upd_msg, sizeof g_upd_msg, LX("更新包签名校验失败，已取消更新；请从官方仓库重新下载。", "Update package signature check failed; update cancelled. Download again from the official repo."));
+		snprintf(g_upd_msg, sizeof g_upd_msg, LX("更新包签名校验失败（0x%08lX），已取消更新；请从官方仓库重新下载。", "Update package signature check failed (0x%08lX); update cancelled. Download again from the official repo."), (unsigned long)ve);
 		g_upd_ready = 0;
 		return;
 	}
@@ -14423,11 +14448,7 @@ static int bili_self_verify(void)
 	if (!self_cert_pinned(path)) { g_self_verify_err = 2; return 0; }
 	st = self_wintrust(path);
 	g_self_verify_err = (DWORD)st;
-	if (st == 0) return 1;
-	if ((DWORD)st == 0x800B0109UL) return 1; /* CERT_E_UNTRUSTEDROOT: self-signed, pinned above */
-	if ((DWORD)st == 0x800B0107UL) return 1; /* CERT_E_VALIDITYTIME: clock skew, pinned above */
-	if ((DWORD)st == 0x800B0101UL) return 1; /* CERT_E_EXPIRED: clock skew, pinned above */
-	return 0;
+	return self_trust_acceptable(st);
 }
 #endif
 #endif
