@@ -462,3 +462,11 @@ Windows：版本号同步 gui-23，补 Windows zlib 静态链接后重新构建�
 EXE 850,136 B MD5 25309bc45bac0d83eeac416b22bdc16c
 Setup 518,377 B MD5 2dc4a0cfd9d7e6fc547b0bd79ad3fa99
 APK 815,712 B MD5 dd05e110160f5ca9171444abe8e6729c
+
+
+=== gui-24 (2026-12-20) ===
+Windows 启动自签名校验（Makefile SELF_VERIFY=1 默认开启）：WinMain 进入后立即读取自身 PE 内嵌 Authenticode 证书，比对其 SHA-256 与官方签名证书 sign/xiaowu.crt 固定指纹，并调用 WinVerifyTrust 验证整包签名摘要；自签证书不受信任（CERT_E_UNTRUSTEDROOT）仅在固定证书匹配时放行，任何篡改/重签/去签名均弹出「签名校验失败」并直接退出，不进入主界面。Makefile 提供 `make win SELF_VERIFY=0` 关闭该校验（关闭后不编入校验代码与 WinTrust 导入）。
+Windows 与 Android 版本号同步 gui-24；构建记录与官网同步。
+EXE 852,184 B MD5 c48bac5c8440eb125f2c46e55e35a125
+Setup 519,124 B MD5 2ea0de8ffb5a1c59fffb2cc6a7d98fd3
+APK 815,712 B MD5 604234135b618634c5389678b54c7081

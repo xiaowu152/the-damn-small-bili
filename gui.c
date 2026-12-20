@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-23"
-#define APP_VER_W L"gui-23"
+#define APP_VER "gui-24"
+#define APP_VER_W L"gui-24"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,6 +53,9 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <wintrust.h>
+#include <softpub.h>
+#include <wincrypt.h>
 #include <conio.h>
 #include <zlib.h>
 #define POPEN _popen
@@ -12652,6 +12655,92 @@ static LONG WINAPI bili_crash_filter(EXCEPTION_POINTERS *ep)
 	TerminateProcess(GetCurrentProcess(), 0);
 	return EXCEPTION_EXECUTE_HANDLER;
 }
+
+#if !defined(BILI_SELF_VERIFY) || BILI_SELF_VERIFY
+/* SHA-256 of sign/xiaowu.crt (DER) used to sign official Windows builds */
+static const unsigned char g_self_pin_sha256[32] = {
+	0x39,0xfa,0x2b,0x85,0xd7,0x70,0x1d,0xc2,0xed,0x36,0xaf,0x5a,0x61,0xaf,0xee,0x6b,
+	0x57,0x31,0x44,0x11,0xa1,0x7a,0x4b,0xea,0x6b,0x6f,0x32,0xe9,0xc4,0x14,0x83,0xd2
+};
+static DWORD g_self_verify_err;
+
+static int self_sha256(const void *data, DWORD len, unsigned char out[32])
+{
+	HCRYPTPROV hProv = 0; HCRYPTHASH hHash = 0; DWORD n = 32; int ok = 0;
+	if (!CryptAcquireContextA(&hProv, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return 0;
+	if (CryptCreateHash(hProv, CALG_SHA_256, 0, 0, &hHash)) {
+		if (CryptHashData(hHash, (const BYTE *)data, len, 0) &&
+		    CryptGetHashParam(hHash, HP_HASHVAL, out, &n, 0) && n == 32) ok = 1;
+		CryptDestroyHash(hHash);
+	}
+	CryptReleaseContext(hProv, 0);
+	return ok;
+}
+
+static int self_cert_pinned(const WCHAR *path)
+{
+	HCERTSTORE hStore = NULL; HCRYPTMSG hMsg = NULL;
+	DWORD enc = 0, ctype = 0, fmt = 0;
+	DWORD cb = 0; PCMSG_SIGNER_INFO si = NULL; PCCERT_CONTEXT cert = NULL;
+	int ok = 0;
+	if (!CryptQueryObject(CERT_QUERY_OBJECT_FILE, path,
+	                      CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+	                      CERT_QUERY_FORMAT_FLAG_BINARY, 0,
+	                      &enc, &ctype, &fmt, &hStore, &hMsg, NULL)) return 0;
+	if (hMsg && CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, NULL, &cb) && cb > 0)
+		si = (PCMSG_SIGNER_INFO)malloc(cb);
+	if (si && CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, si, &cb)) {
+		CERT_INFO ci; ZeroMemory(&ci, sizeof ci);
+		ci.Issuer = si->Issuer; ci.SerialNumber = si->SerialNumber;
+		cert = CertFindCertificateInStore(hStore, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+		                                  0, CERT_FIND_SUBJECT_CERT, &ci, NULL);
+	}
+	if (cert) {
+		unsigned char h[32]; DWORD i; int diff = 0;
+		if (self_sha256(cert->pbCertEncoded, cert->cbCertEncoded, h)) {
+			for (i = 0; i < 32; i++) diff |= (int)(h[i] ^ g_self_pin_sha256[i]);
+			ok = (diff == 0);
+		}
+		CertFreeCertificateContext(cert);
+	}
+	if (si) free(si);
+	if (hMsg) CryptMsgClose(hMsg);
+	if (hStore) CertCloseStore(hStore, 0);
+	return ok;
+}
+
+static LONG self_wintrust(const WCHAR *path)
+{
+	WINTRUST_FILE_INFO fi; WINTRUST_DATA wd; GUID act = WINTRUST_ACTION_GENERIC_VERIFY_V2; LONG st;
+	ZeroMemory(&fi, sizeof fi); fi.cbStruct = sizeof fi; fi.pcwszFilePath = path;
+	ZeroMemory(&wd, sizeof wd); wd.cbStruct = sizeof wd;
+	wd.dwUIChoice = WTD_UI_NONE;
+	wd.fdwRevocationChecks = WTD_REVOKE_NONE;
+	wd.dwUnionChoice = WTD_CHOICE_FILE;
+	wd.pFile = &fi;
+	wd.dwStateAction = WTD_STATEACTION_VERIFY;
+	wd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+	st = WinVerifyTrust(NULL, &act, &wd);
+	wd.dwStateAction = WTD_STATEACTION_CLOSE;
+	WinVerifyTrust(NULL, &act, &wd);
+	return st;
+}
+
+static int bili_self_verify(void)
+{
+	WCHAR path[MAX_PATH]; DWORD n; LONG st;
+	n = GetModuleFileNameW(NULL, path, MAX_PATH);
+	if (n == 0 || n >= MAX_PATH) { g_self_verify_err = 1; return 0; }
+	if (!self_cert_pinned(path)) { g_self_verify_err = 2; return 0; }
+	st = self_wintrust(path);
+	g_self_verify_err = (DWORD)st;
+	if (st == 0) return 1;
+	if ((DWORD)st == 0x800B0109UL) return 1; /* CERT_E_UNTRUSTEDROOT: self-signed, pinned above */
+	if ((DWORD)st == 0x800B0107UL) return 1; /* CERT_E_VALIDITYTIME: clock skew, pinned above */
+	if ((DWORD)st == 0x800B0101UL) return 1; /* CERT_E_EXPIRED: clock skew, pinned above */
+	return 0;
+}
+#endif
 #endif
 
 #ifndef PLAT_ANDROID
@@ -12659,6 +12748,15 @@ int main(int argc, char **argv)
 {
 	int i, play_arg = -1, want_search = 0;
 	const char *direct = NULL;
+
+#if defined(PLAT_WIN) && (!defined(BILI_SELF_VERIFY) || BILI_SELF_VERIFY)
+	if (!bili_self_verify()) {
+		WCHAR msg[256];
+		wsprintfW(msg, L"签名校验失败（错误码 0x%08lX），程序拒绝启动。\n请从官方 GitHub 重新下载。", (unsigned long)g_self_verify_err);
+		MessageBoxW(NULL, msg, L"the-damn-small-bili", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+		return 1;
+	}
+#endif
 
 	for (i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--shot")) { shot_mode = 1; if (i + 1 < argc) shot_path = argv[++i]; }
