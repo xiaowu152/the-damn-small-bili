@@ -614,3 +614,9 @@ APK 836192 B MD5 b8b7018fe0fc2a6f7462aca77f0a221a SHA256 af2072e3bc02786f8e0552f
 Windows 893184 B MD5 4f4375660f4fa020e1ee89d5c53dcb19 SHA256 0236421f775dbe6a5eefbf7f2a1f7f40424d774020ca6b97bbd9835b962ea9fa
 安装器 542080 B MD5 24f7c3f7689217f6aae14c8cdd884e5c SHA256 54a4245998c04242d906e27a9148c502ad733da2ce1e753509e4fae85511b94f
 APK 836192 B MD5 0911820e9e5f4169201c0b953e945f02 SHA256 61fb00fc48acf267eff71e1391255b0bdc267dfb2c7d8c546541315e627b1379
+
+=== gui-42 正式版 (2026-12-20) ===
+内容形态第 3 类继续补齐：新增「番剧 / 影视」入口（首页第 6 个 tab「番剧」→ 番剧/电影/纪录片/国创/电视剧 5 类），调用 pgc/season/index/result 拉取列表并展示封面/集数/评分副标题；点击进入 PGC 季详情（pgc/view/web/season），展示简介与可滚动剧集列表，点选剧集走 pgc/player/web/playurl 解析 durl 并播放，支持返回、Esc/安卓返回键逐级回退、分集滚动；普通视频与 PGC 分支互不干扰，列表/排行/分区既有功能保留。Windows/Android 同步。
+Windows 901376 B MD5 6a6dfed9978be5caef49f68cb94b674e SHA256 2a8b7422c2ba124bd98d98648a5aea43c6ebf15937ef8cf5916ff28981d78af7
+安装器 545416 B MD5 fa8ce86ac87227f803c453ab80f85919 SHA256 d709a1fc35023c5376600ddb33dce4dd358773564776c6d3a8f9a6bb35492087
+APK 844384 B MD5 038df733f2a6d3ca7414406ddd6ad8ac SHA256 f99e5e85f0540de98d9c05bd1b8fdb7fab98028c6fdbf585dc2db0da7fcb03f0

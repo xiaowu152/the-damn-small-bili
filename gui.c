@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-41"
-#define APP_VER_W L"gui-41"
+#define APP_VER "gui-42"
+#define APP_VER_W L"gui-42"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -241,7 +241,7 @@ static int g_upd_back;
 static void set_surface(unsigned char *mem, int w, int h)
 { FB = mem; FBW = w; FBH = h; FBPP = 32; FBLN = w * 4; }
 
-enum { ST_LIST, ST_KBD, ST_LOADING, ST_PLAY, ST_LOGIN, ST_VERIFY, ST_DETAIL, ST_COMMENTS, ST_CACHE, ST_HISTORY, ST_PAGES, ST_FOLLOW, ST_DYNAMIC, ST_MSG, ST_MINE, ST_FAV, ST_USER, ST_WATCH, ST_UPDATE, ST_DL, ST_REGION };
+enum { ST_LIST, ST_KBD, ST_LOADING, ST_PLAY, ST_LOGIN, ST_VERIFY, ST_DETAIL, ST_COMMENTS, ST_CACHE, ST_HISTORY, ST_PAGES, ST_FOLLOW, ST_DYNAMIC, ST_MSG, ST_MINE, ST_FAV, ST_USER, ST_WATCH, ST_UPDATE, ST_DL, ST_REGION, ST_PGC_HOME, ST_PGC_DETAIL };
 #define BOTH 48    /* bottom taskbar height */
 static void users_open(long long mid, const char *name, int from);
 static int mine_wide(void);
@@ -389,6 +389,10 @@ static void do_ranking(void);
 static void do_related(const char *bvid);
 static void reg_open(void);
 static void do_region(int rid, const char *name);
+static void pgc_open_home(void);
+static void do_pgc_list(int stype, const char *name);
+static void pgc_open_season(long long sid);
+static void play_pgc_ep(int i);
 static void login_form_geo(int *fx, int *fw);
 static void cin_place(void);
 static void cin_hide(void);
@@ -449,6 +453,7 @@ static void login_save_cookie(void);
 static void lay_invalidate(void);
 static double nowsec(void);
 static char *play_urls(const char *bvid, long long cid_want, char **aurl_out);
+static char *pgc_play_urls(long long ep_id, const char *bvid, long long cid, char **aurl_out);
 static void show_loading(const char *msg);
 
 #if !defined(PLAT_WIN) && !defined(PLAT_ANDROID)
@@ -582,7 +587,7 @@ static int32_t android_input(struct android_app *app, AInputEvent *ev)
 					if (rv_state == 1) rv_cancel = 1;      /* drop the pending resolve */
 					else { j_stop_video(); g_playing = 0; state = ST_LIST; }
 				}
-				else if ((state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW) && (g_moved || abs(y - g_starty) > 12)) { /* already scrolled */ }
+				else if ((state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_PGC_DETAIL) && (g_moved || abs(y - g_starty) > 12)) { /* already scrolled */ }
 				else tap(x, y);
 				g_dirty = 1;
 			}
@@ -597,7 +602,9 @@ static int32_t android_input(struct android_app *app, AInputEvent *ev)
 				else { j_stop_video(); g_playing = 0; state = ST_LIST; }
 			}
 			else if (state == ST_REGION) state = ST_LIST;
+			else if (state == ST_PGC_HOME || state == ST_PGC_DETAIL) state = ST_LIST;
 			else if (state == ST_LIST && g_page_mode == 8) state = ST_REGION;
+			else if (state == ST_LIST && g_page_mode == 9) state = ST_PGC_HOME;
 			else if (state == ST_LIST && g_item_menu >= 0) g_item_menu = -1;
 			else if (state == ST_PAGES) state = ST_DETAIL;
 			else if (state == ST_COMMENTS) { if (cm_sub) cm_close_sub(); else state = ST_DETAIL; }
@@ -1058,7 +1065,7 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 			g_down = 0;
 			ReleaseCapture();
 			if (g_click_stop) { g_click_stop = 0; return 0; }
-			if ((state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_DYNAMIC || state == ST_MSG) && abs(y - g_starty) > 40) ui_swipe(y - g_starty);
+			if ((state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_DYNAMIC || state == ST_MSG || state == ST_PGC_DETAIL) && abs(y - g_starty) > 40) ui_swipe(y - g_starty);
 			else if (state == ST_LIST && GetTickCount64() - g_ld_tick > 520) {
 				g_pending_menu = 2; g_pm_x = x; g_pm_y = y;
 			}
@@ -1115,7 +1122,9 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 		if (state == ST_UPDATE && wp == VK_ESCAPE) { state = g_upd_back; return 0; }
 		if (state == ST_MINE && wp == VK_ESCAPE) { state = ST_LIST; return 0; }
 		if (state == ST_REGION && wp == VK_ESCAPE) { state = ST_LIST; return 0; }
+		if (state == ST_PGC_HOME || state == ST_PGC_DETAIL) { if (wp == VK_ESCAPE) { state = ST_LIST; return 0; } }
 		if (state == ST_LIST && g_page_mode == 8 && wp == VK_ESCAPE) { state = ST_REGION; return 0; }
+		if (state == ST_LIST && g_page_mode == 9 && wp == VK_ESCAPE) { state = ST_PGC_HOME; return 0; }
 		if (state == ST_LIST && g_item_menu >= 0 && wp == VK_ESCAPE) { g_item_menu = -1; return 0; }
 		if (state == ST_HISTORY && wp == VK_ESCAPE) { mine_back(); return 0; }
 		if (state == ST_DL && wp == VK_ESCAPE) { state = ST_CACHE; cache_scan(); return 0; }
@@ -1780,10 +1789,17 @@ static JavaVM *g_vm;
 static jobject g_act;
 static jmethodID g_m_http, g_m_post, g_m_play, g_m_playlive, g_m_stop, g_m_size, g_m_set, g_m_playlocal, g_m_filesdir;
 
+static int rv_pgc_mode;
+static long long rv_pgc_ep, rv_pgc_cid;
+static char rv_pgc_bvid[24];
+
 static void *rv_thread(void *arg)
 {
 	char bvid[20], *a = NULL, *v = NULL;
-	if (rv_live_mode) {
+	if (rv_pgc_mode) {
+		if (arg) free(arg);
+		v = pgc_play_urls(rv_pgc_ep, rv_pgc_bvid, rv_pgc_cid, &a);
+	} else if (rv_live_mode) {
 		if (arg) free(arg);
 		v = live_playurl_fetch(rv_live_roomid, 1);
 		if (!v) v = live_playurl_fetch(rv_live_roomid, 0);
@@ -1805,7 +1821,7 @@ static void rv_start(const char *bvid, long long cid)
 	if (!arg) return;
 	snprintf(arg, 20, "%s", bvid);
 	g_rv_cid = cid;
-	rv_live_mode = 0;
+	rv_live_mode = 0; rv_pgc_mode = 0;
 	pthread_mutex_lock(&rv_mu);
 	free(rv_vurl); rv_vurl = NULL;
 	free(rv_aurl); rv_aurl = NULL;
@@ -1822,7 +1838,21 @@ static void rv_start_live(long long roomid)
 	free(rv_aurl); rv_aurl = NULL;
 	pthread_mutex_unlock(&rv_mu);
 	rv_live_roomid = roomid;
-	rv_live_mode = 1;
+	rv_live_mode = 1; rv_pgc_mode = 0;
+	rv_cancel = 0;
+	rv_state = 1;
+	if (pthread_create(&rv_th, NULL, rv_thread, NULL) != 0) { rv_state = 0; }
+}
+
+static void rv_start_pgc(long long ep_id, const char *bvid, long long cid)
+{
+	rv_pgc_mode = 1; rv_live_mode = 0;
+	rv_pgc_ep = ep_id; rv_pgc_cid = cid;
+	snprintf(rv_pgc_bvid, sizeof rv_pgc_bvid, "%s", bvid ? bvid : "");
+	pthread_mutex_lock(&rv_mu);
+	free(rv_vurl); rv_vurl = NULL;
+	free(rv_aurl); rv_aurl = NULL;
+	pthread_mutex_unlock(&rv_mu);
 	rv_cancel = 0;
 	rv_state = 1;
 	if (pthread_create(&rv_th, NULL, rv_thread, NULL) != 0) { rv_state = 0; }
@@ -2397,10 +2427,11 @@ static unsigned char *thumb(const char *url, int *outw, int *outh)
 }
 
 /* ---------------- model ---------------- */
-typedef struct { char bvid[16]; char title[128]; char pic[220]; char owner[48]; char dur[16]; long long roomid; unsigned char *th; } Item;
+typedef struct { char bvid[16]; char title[128]; char pic[220]; char owner[48]; char dur[16]; long long roomid, season_id, ep_id, cid; int is_pgc; unsigned char *th; } Item;
 
 #define MAXI 120
 static Item items[MAXI];
+static int play_item(Item *it);
 static int nitems;
 static char page_title[64] = "popular";
 
@@ -2455,7 +2486,7 @@ static void list_item_add(const char *json, int a, int b)
 			snprintf(it->pic, sizeof(it->pic), "%s", pi ? pi : "");
 			snprintf(it->owner, sizeof(it->owner), "%s", ow ? ow : "");
 			snprintf(it->dur, sizeof(it->dur), "%s", du ? du : "");
-			it->roomid = 0;
+			it->roomid = 0; it->season_id = 0; it->ep_id = 0; it->cid = 0; it->is_pgc = 0;
 			it->th = NULL;
 			if (it->pic[0] == '/' && it->pic[1] == '/') { char t[220]; snprintf(t, sizeof(t), "https:%s", it->pic); snprintf(it->pic, sizeof(it->pic), "%s", t); }
 		}
@@ -6711,6 +6742,31 @@ static char *parse_play_json(char *play, char **aurl_out)
 	}
 }
 
+static char *pgc_play_urls(long long ep_id, const char *bvid, long long cid, char **aurl_out)
+{
+	char url[1024], *play, *v;
+	int qs[3], i;
+	if (aurl_out) *aurl_out = NULL;
+	g_play_diag[0] = 0;
+	g_ply_actual_qn = 0;
+	if (ep_id <= 0) return NULL;
+	g_cur_cid = cid;
+	qs[0] = g_qn; qs[1] = 32; qs[2] = 16;
+	for (i = 0; i < 3; i++) {
+		if (i > 0 && qs[i] == qs[0]) continue;
+		snprintf(url, sizeof url, "https://api.bilibili.com/pgc/player/web/playurl?ep_id=%lld&bvid=%s&cid=%lld&qn=%d&fnval=1&fnver=0&fourk=1&platform=html5&high_quality=1",
+		         ep_id, bvid ? bvid : "", cid, qs[i]);
+		play = api_get(url);
+		if (play) {
+			v = parse_play_json(play, aurl_out);
+			if (v) { free(play); g_play_diag[0] = 0; return v; }
+			diag_add(i ? "pgc-retry" : "pgc", play);
+			free(play);
+		} else diag_add(i ? "pgc-retry" : "pgc", NULL);
+	}
+	return NULL;
+}
+
 static char *play_urls(const char *bvid, long long cid_want, char **aurl_out)
 {
 	char url[1024], params[512], sig[600], rid[33]; char *view, *play, *v; long long cid, wts;
@@ -6871,11 +6927,11 @@ static char *play_urls(const char *bvid, long long cid_want, char **aurl_out)
 }
 
 #ifdef PLAT_WIN
-typedef struct { char bvid[32]; long long cid; char *url, *aurl; volatile LONG done; } PlayUrlJob;
+typedef struct { char bvid[32]; long long cid, ep_id; int is_pgc; char *url, *aurl; volatile LONG done; } PlayUrlJob;
 static DWORD WINAPI play_urls_thread(LPVOID pv)
 {
 	PlayUrlJob *j = (PlayUrlJob *)pv;
-	j->url = play_urls(j->bvid, j->cid, &j->aurl);
+	j->url = j->is_pgc ? pgc_play_urls(j->ep_id, j->bvid, j->cid, &j->aurl) : play_urls(j->bvid, j->cid, &j->aurl);
 	InterlockedExchange(&j->done, 1);
 	return 0;
 }
@@ -6910,6 +6966,32 @@ static char *play_urls_ui(const char *bvid, long long cid, char **aurl_out)
 		if (aurl_out) *aurl_out = NULL;
 		return NULL;
 	}
+	if (aurl_out) *aurl_out = j.aurl;
+	return j.url;
+}
+static char *pgc_play_urls_ui(long long ep_id, const char *bvid, long long cid, char **aurl_out)
+{
+	PlayUrlJob j;
+	HANDLE h;
+	MSG msg;
+	int oldblock;
+	memset(&j, 0, sizeof j);
+	snprintf(j.bvid, sizeof j.bvid, "%s", bvid ? bvid : "");
+	j.cid = cid; j.ep_id = ep_id; j.is_pgc = 1;
+	g_resolve_cancel = 0; g_resolving = 1;
+	h = CreateThread(NULL, 0, play_urls_thread, &j, 0, NULL);
+	if (!h) { g_resolving = 0; g_resolve_cancel = 0; return pgc_play_urls(ep_id, bvid, cid, aurl_out); }
+	oldblock = g_net_block; g_net_block = 1;
+	while (!InterlockedCompareExchange(&j.done, 0, 0)) {
+		while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+		if (g_quit) g_resolve_cancel = 1;
+		Sleep(15);
+	}
+	g_net_block = oldblock;
+	WaitForSingleObject(h, 200);
+	CloseHandle(h);
+	g_resolving = 0;
+	if (g_resolve_cancel) { if (j.url) free(j.url); if (j.aurl) free(j.aurl); if (aurl_out) *aurl_out = NULL; return NULL; }
 	if (aurl_out) *aurl_out = j.aurl;
 	return j.url;
 }
@@ -6982,9 +7064,9 @@ static void draw_header(void)
 	fill(0, 0, FBW, TOPH, C_TOP);
 	fill(0, 0, FBW, 2, C_ACC);
 	fill(0, TOPH - 1, FBW, 1, C_SEL);
-	if (state == ST_LIST && (g_page_mode == 7 || g_page_mode == 8)) text(18, 14, "<", C_FG, 2);
+	if (state == ST_LIST && (g_page_mode == 7 || g_page_mode == 8 || g_page_mode == 9)) text(18, 14, "<", C_FG, 2);
 	else draw_lens(24, 22);
-	if (query[0] && !g_ed_ok && g_page_mode != 7 && g_page_mode != 8) {
+	if (query[0] && !g_ed_ok && g_page_mode != 7 && g_page_mode != 8 && g_page_mode != 9) {
 		int i;
 		char cut[22];
 		for (i = 0; i < 20 && query[i]; i++) { cut[i] = query[i]; cut[i + 1] = 0; }
@@ -7005,19 +7087,15 @@ static void draw_header(void)
 			else snprintf(st, sizeof(st), "%s  %s", page_title, fmt);
 		}
 		if (home) {
-			const char *l1 = LX("推荐", "For you"), *l2 = LX("热门", "Hot"), *l3 = LX("排行", "Rank"), *l4 = LX("直播", "Live"), *l5 = LX("分区", "Zones");
-			int lv = (g_page_mode == 3 || g_page_mode == 4);
-			int tx[5] = { 14, 68, 122, 176, 230 }, tw5 = 52;
-			fill(tx[0], 46, tw5, 34, g_page_mode == 2 ? C_ACC : C_CARD);
-			text(tx[0] + (tw5 - text_w(l1, 1)) / 2, 55, l1, g_page_mode == 2 ? 0xffffff : C_FG, 1);
-			fill(tx[1], 46, tw5, 34, g_page_mode == 0 ? C_ACC : C_CARD);
-			text(tx[1] + (tw5 - text_w(l2, 1)) / 2, 55, l2, g_page_mode == 0 ? 0xffffff : C_FG, 1);
-			fill(tx[2], 46, tw5, 34, g_page_mode == 5 ? C_ACC : C_CARD);
-			text(tx[2] + (tw5 - text_w(l3, 1)) / 2, 55, l3, g_page_mode == 5 ? 0xffffff : C_FG, 1);
-			fill(tx[3], 46, tw5, 34, lv ? C_ACC : C_CARD);
-			text(tx[3] + (tw5 - text_w(l4, 1)) / 2, 55, l4, lv ? 0xffffff : C_FG, 1);
-			fill(tx[4], 46, tw5, 34, C_CARD);
-			text(tx[4] + (tw5 - text_w(l5, 1)) / 2, 55, l5, C_FG, 1);
+			const char *lb[6]; int tx[6] = { 8, 58, 108, 158, 208, 258 }, tw5 = 46, ti; int act[6];
+			lb[0] = LX("推荐", "For you"); lb[1] = LX("热门", "Hot"); lb[2] = LX("排行", "Rank");
+			lb[3] = LX("直播", "Live"); lb[4] = LX("分区", "Zones"); lb[5] = LX("番剧", "Anime");
+			act[0] = (g_page_mode == 2); act[1] = (g_page_mode == 0); act[2] = (g_page_mode == 5);
+			act[3] = (g_page_mode == 3 || g_page_mode == 4); act[4] = 0; act[5] = 0;
+			for (ti = 0; ti < 6; ti++) {
+				fill(tx[ti], 46, tw5, 34, act[ti] ? C_ACC : C_CARD);
+				text(tx[ti] + (tw5 - text_w(lb[ti], 1)) / 2, 55, lb[ti], act[ti] ? 0xffffff : C_FG, 1);
+			}
 			text(FBW - 8 - text_w(st, 1), 55, st, C_DIM, 1);
 		} else {
 			text(14, 55, st, C_DIM, 1);
@@ -7444,6 +7522,192 @@ static void do_region(int rid, const char *name)
 	state = ST_LIST;
 }
 
+/* ---------------- PGC (bangumi / movie / documentary) ---------------- */
+#define MAXPEP 80
+typedef struct { long long ep_id, cid, durms; char bvid[16], title[80], long_title[160]; } PgcEp;
+static PgcEp g_peps[MAXPEP];
+static int g_pep_n, g_pep_scroll, g_pep_totalH;
+static long long g_pgc_sid;
+static char g_pgc_title[160], g_pgc_desc[600], g_pgc_msg[120];
+static int g_pgc_type;
+
+static const struct { int st; const char *zh, *en; } g_pgc_cats[5] = {
+	{ 1, "番剧", "Anime" },
+	{ 2, "电影", "Movies" },
+	{ 3, "纪录片", "Docs" },
+	{ 4, "国创", "Chinese Animation" },
+	{ 5, "电视剧", "TV Series" }
+};
+
+static int pgc_list_load(const char *json)
+{
+	const char *p, *q;
+	nitems = 0;
+	g_no_more = 1;
+	if (!json) { lay_invalidate(); return 0; }
+	p = strstr(json, "\"list\":[");
+	if (!p) { lay_invalidate(); return 0; }
+	q = strchr(p, '[') + 1;
+	while (*q && nitems < MAXI) {
+		const char *st, *en; int n; char *buf, *t;
+		long long sid;
+		while (*q && *q != '{' && *q != ']') q++;
+		if (*q != '{') break;
+		st = q; en = json_obj_end(st); n = (int)(en - st);
+		buf = malloc((size_t)n + 1);
+		if (!buf) break;
+		memcpy(buf, st, (size_t)n); buf[n] = 0;
+		sid = jnum(buf, "season_id", 0);
+		t = jstr(buf, "title", 0);
+		if (sid > 0 && t && t[0]) {
+			int k, dup = 0;
+			for (k = 0; k < nitems; k++) if (items[k].season_id == sid) { dup = 1; break; }
+			if (!dup) {
+				Item *it = &items[nitems++];
+				char *cv = jstr(buf, "cover", 0), *ix = jstr(buf, "index_show", 0), *sub = jstr(buf, "subTitle", 0), *scs = jstr(buf, "score", 0);
+				double sc = (scs && scs[0]) ? atof(scs) : 0.0;
+				memset(it, 0, sizeof *it);
+				it->is_pgc = 1; it->season_id = sid;
+				strip_html(t);
+				snprintf(it->title, sizeof it->title, "%s", t);
+				if (cv) snprintf(it->pic, sizeof it->pic, "%s", cv);
+				if (ix && ix[0]) snprintf(it->dur, sizeof it->dur, "%s", ix);
+				if (sub && sub[0]) {
+					if (sc > 0) snprintf(it->owner, sizeof it->owner, "%.1f  %s", sc > 10.0 ? sc / 10.0 : sc, sub);
+					else snprintf(it->owner, sizeof it->owner, "%s", sub);
+				}
+				else if (sc > 0) snprintf(it->owner, sizeof it->owner, "%.1f", sc > 10.0 ? sc / 10.0 : sc);
+				else snprintf(it->owner, sizeof it->owner, "%s", LX("番剧", "PGC"));
+				free(cv); free(ix); free(sub); free(scs);
+			}
+		}
+		free(t); free(buf);
+		q = (char *)en;
+		while (*q == ',' || *q == ' ' || *q == '\n' || *q == '\r') q++;
+		if (*q == ']') break;
+	}
+	lay_invalidate();
+#ifdef PLAT_WIN
+	g_th_gen++; thumb_async_kick();
+#endif
+	return nitems;
+}
+
+static void pgc_open_home(void)
+{
+	state = ST_PGC_HOME;
+#ifdef PLAT_ANDROID
+	g_dirty = 1;
+#endif
+}
+
+static void do_pgc_list(int stype, const char *name)
+{
+	char url[320], *d;
+	scroll_y = 0;
+	g_page_mode = 9; g_page_no = 1; g_no_more = 1; g_loading_more = 0; g_pgc_type = stype;
+	show_loading("loading pgc...");
+	snprintf(page_title, sizeof page_title, "%s", name && name[0] ? name : "PGC");
+	snprintf(url, sizeof url, "https://api.bilibili.com/pgc/season/index/result?season_type=%d&page=1&pagesize=24&sort=3&type=1&st=1", stype);
+	d = api_get(url);
+	if (d && d[0] && strstr(d, "\"list\":[")) { pgc_list_load(d); thumbs_begin(); }
+	else { nitems = 0; snprintf(page_title, sizeof page_title, "%s", TR(S_NONET)); }
+	free(d);
+	state = ST_LIST;
+#ifdef PLAT_ANDROID
+	g_dirty = 1;
+#endif
+}
+
+static void pgc_parse_ep(const char *ob)
+{
+	long long ep = jnum(ob, "ep_id", 0), cid = jnum(ob, "cid", 0), dur = jnum(ob, "duration", 0);
+	char *b = jstr(ob, "bvid", 0), *t = jstr(ob, "title", 0), *lt = jstr(ob, "long_title", 0);
+	if (ep > 0 && g_pep_n < MAXPEP) {
+		PgcEp *pe = &g_peps[g_pep_n];
+		memset(pe, 0, sizeof *pe);
+		pe->ep_id = ep; pe->cid = cid; pe->durms = dur;
+		if (b) snprintf(pe->bvid, sizeof pe->bvid, "%s", b);
+		if (t) snprintf(pe->title, sizeof pe->title, "%s", t);
+		if (lt) snprintf(pe->long_title, sizeof pe->long_title, "%s", lt);
+		g_pep_n++;
+	}
+	free(b); free(t); free(lt);
+}
+
+static void pgc_open_season(long long sid)
+{
+	char url[220], *js = NULL, *buf = NULL, *rp, *t;
+	const char *st, *en;
+	g_pgc_sid = sid;
+	g_pgc_title[0] = 0; g_pgc_desc[0] = 0; g_pgc_msg[0] = 0;
+	g_pep_n = 0; g_pep_scroll = 0; g_pep_totalH = 0;
+	show_loading("loading season...");
+	snprintf(url, sizeof url, "https://api.bilibili.com/pgc/view/web/season?season_id=%lld", sid);
+	js = api_get(url);
+	if (!js) { snprintf(g_pgc_msg, sizeof g_pgc_msg, "%s", LX("网络错误", "Network error")); state = ST_PGC_DETAIL; return; }
+	rp = strstr(js, "\"result\":{");
+	if (!rp) { snprintf(g_pgc_msg, sizeof g_pgc_msg, "%s", LX("番剧信息加载失败", "Failed to load season")); free(js); state = ST_PGC_DETAIL; return; }
+	st = strchr(rp, '{'); en = json_obj_end(st);
+	if (en > st) {
+		int n = (int)(en - st);
+		buf = malloc((size_t)n + 1);
+		if (buf) { memcpy(buf, st, (size_t)n); buf[n] = 0; }
+	}
+	free(js);
+	if (!buf) { snprintf(g_pgc_msg, sizeof g_pgc_msg, "%s", LX("番剧信息加载失败", "Failed to load season")); state = ST_PGC_DETAIL; return; }
+	t = jstr(buf, "title", 0); if (t) { snprintf(g_pgc_title, sizeof g_pgc_title, "%s", t); free(t); }
+	t = jstr(buf, "evaluate", 0); if (!t) t = jstr(buf, "desc", 0);
+	if (t) {
+		int i;
+		for (i = 0; t[i]; i++) if (t[i] == '\r' || t[i] == '\n' || t[i] == '\t') t[i] = ' ';
+		snprintf(g_pgc_desc, sizeof g_pgc_desc, "%s", t);
+		free(t);
+	}
+	{
+		const char *ep = strstr(buf, "\"episodes\":[");
+		if (ep) {
+			const char *q = strchr(ep, '[') + 1;
+			while (*q && g_pep_n < MAXPEP) {
+				const char *es, *ee; int n; char *ob;
+				while (*q && *q != '{' && *q != ']') q++;
+				if (*q != '{') break;
+				es = q; ee = json_obj_end(es); n = (int)(ee - es);
+				ob = malloc((size_t)n + 1);
+				if (!ob) break;
+				memcpy(ob, es, (size_t)n); ob[n] = 0;
+				pgc_parse_ep(ob);
+				free(ob);
+				q = ee;
+				while (*q == ',' || *q == ' ') q++;
+				if (*q == ']') break;
+			}
+		}
+	}
+	free(buf);
+	if (!g_pep_n && !g_pgc_msg[0]) snprintf(g_pgc_msg, sizeof g_pgc_msg, "%s", LX("没有可播放的剧集", "No playable episodes"));
+	state = ST_PGC_DETAIL;
+#ifdef PLAT_ANDROID
+	g_dirty = 1;
+#endif
+}
+
+static void play_pgc_ep(int i)
+{
+	Item it;
+	PgcEp *pe;
+	if (i < 0 || i >= g_pep_n) return;
+	pe = &g_peps[i];
+	memset(&it, 0, sizeof it);
+	it.is_pgc = 1; it.season_id = g_pgc_sid; it.ep_id = pe->ep_id; it.cid = pe->cid;
+	snprintf(it.bvid, sizeof it.bvid, "%s", pe->bvid);
+	if (pe->long_title[0]) snprintf(it.title, sizeof it.title, "%s", pe->long_title);
+	else snprintf(it.title, sizeof it.title, "%s", pe->title);
+	g_play_back = ST_PGC_DETAIL;
+	g_play_cid = pe->cid;
+	play_item(&it);
+}
+
 /* ---------------- live rooms (list / search / entry) ---------------- */
 static void live_item_add(const char *buf)
 {
@@ -7575,7 +7839,7 @@ static void do_load_more(void)
 	char *d = NULL;
 	int added = 0;
 	if (g_loading_more || g_no_more || nitems <= 0 || nitems >= MAXI) return;
-	if (g_page_mode == 5 || g_page_mode == 7 || g_page_mode == 8) { g_no_more = 1; return; }
+	if (g_page_mode == 5 || g_page_mode == 7 || g_page_mode == 8 || g_page_mode == 9) { g_no_more = 1; return; }
 	g_loading_more = 1;
 	render(); bak_present();
 	if (g_page_mode == 2) {
@@ -12751,11 +13015,12 @@ static int play_item(Item *it)
 	g_playing = 0;
 	state = ST_PLAY;
 	snprintf(g_cur_bvid, sizeof(g_cur_bvid), "%s", it->bvid);
-	g_cur_cid = 0;
+	g_cur_cid = it->cid > 0 ? it->cid : 0;
 	{
 		long long cw = g_play_cid;
 		g_play_cid = 0;
-		rv_start(it->bvid, cw);
+		if (it->is_pgc) rv_start_pgc(it->ep_id, it->bvid, it->cid > 0 ? it->cid : cw);
+		else rv_start(it->bvid, cw);
 	}
 	g_dirty = 1;
 	return 0;
@@ -12773,11 +13038,20 @@ static int play_item(Item *it)
 	{
 		long long cw = g_play_cid;
 		g_play_cid = 0;
+		if (it->is_pgc) {
+			g_cur_cid = it->cid > 0 ? it->cid : cw;
 #ifdef PLAT_WIN
-		vurl = play_urls_ui(it->bvid, cw, &aurl);
+			vurl = pgc_play_urls_ui(it->ep_id, it->bvid, g_cur_cid, &aurl);
 #else
-		vurl = play_urls(it->bvid, cw, &aurl);
+			vurl = pgc_play_urls(it->ep_id, it->bvid, g_cur_cid, &aurl);
 #endif
+		} else {
+#ifdef PLAT_WIN
+			vurl = play_urls_ui(it->bvid, cw, &aurl);
+#else
+			vurl = play_urls(it->bvid, cw, &aurl);
+#endif
+		}
 	}
 #ifdef PLAT_WIN
 	if (g_resolve_cancel) {
@@ -12821,10 +13095,12 @@ static int play_item(Item *it)
 				text(20, FBH / 2 - 20, TR(S_RESOLVE), C_DIM, 2);
 				bak_present();
 #ifdef PLAT_WIN
-				vurl = play_urls_ui(it->bvid, g_cur_cid, &aurl);
+				if (it->is_pgc) vurl = pgc_play_urls_ui(it->ep_id, it->bvid, g_cur_cid, &aurl);
+				else vurl = play_urls_ui(it->bvid, g_cur_cid, &aurl);
 				if (g_resolve_cancel) { g_resolve_cancel = 0; mr = -1; break; }
 #else
-				vurl = play_urls(it->bvid, g_cur_cid, &aurl);
+				if (it->is_pgc) vurl = pgc_play_urls(it->ep_id, it->bvid, g_cur_cid, &aurl);
+				else vurl = play_urls(it->bvid, g_cur_cid, &aurl);
 #endif
 				if (!vurl) { mr = -1; break; }
 				continue;
@@ -13786,6 +14062,70 @@ static int lang_sheet_tap(int sx, int sy)
 
 #endif
 
+static void draw_pgc_home(void)
+{
+	int i, y0 = 68, h = 78, gap = 10;
+	fill(0, 0, FBW, FBH, C_BG);
+	fill(0, 0, FBW, 44, C_TOP);
+	fill(0, 0, FBW, 2, C_ACC);
+	fill(0, 0, 56, 44, C_CARD);
+	text(18, 14, "<", C_FG, 2);
+	text(68, 14, LX("番剧 / 影视", "Anime / PGC"), C_FG, 1);
+	text(16, 48, LX("选择类型，查看番剧、电影、纪录片等", "Pick a type for anime, movies and more"), C_DIM, 1);
+	for (i = 0; i < 5; i++) {
+		int y = y0 + i * (h + gap);
+		const char *lb = LX(g_pgc_cats[i].zh, g_pgc_cats[i].en);
+		fill(12, y, FBW - 24, h, C_CARD);
+		fill(12, y, 4, h, C_ACC);
+		text(30, y + 16, lb, C_FG, 2);
+		text(FBW - 38, y + 28, ">", C_DIM, 1);
+	}
+}
+
+static void draw_pgc_detail(void)
+{
+	int i, y0 = 236, rh = 58, y;
+	char cut[110];
+	fill(0, 0, FBW, FBH, C_BG);
+	fill(0, 0, FBW, 44, C_TOP);
+	fill(0, 0, FBW, 2, C_ACC);
+	fill(0, 0, 56, 44, C_CARD);
+	text(18, 14, "<", C_FG, 2);
+	utf8_snip(g_pgc_title[0] ? g_pgc_title : LX("番剧详情", "Season"), cut, 34);
+	text(68, 14, cut, C_FG, 1);
+	if (g_pgc_msg[0]) {
+		text((FBW - text_w(g_pgc_msg, 1)) / 2, 180, g_pgc_msg, 0xff6b6b, 1);
+		g_pep_totalH = 0;
+		return;
+	}
+	text(16, 54, LX("剧集列表", "Episodes"), C_DIM, 1);
+	if (g_pgc_desc[0]) text_wrap(16, 82, FBW - 32, g_pgc_desc, C_DIM, 1, 3);
+	else text(16, 82, g_pgc_title, C_DIM, 1);
+	{
+		g_pep_totalH = y0 + g_pep_n * rh;
+		{
+			int max = g_pep_totalH - FBH;
+			if (max < 0) max = 0;
+			if (g_pep_scroll > max) g_pep_scroll = max;
+		}
+		y = y0 - g_pep_scroll;
+		for (i = 0; i < g_pep_n; i++, y += rh) {
+			char line[260], dur[24];
+			if (y < y0 || y > FBH) continue;
+			fill(10, y + 3, FBW - 20, rh - 6, C_CARD);
+			if (g_peps[i].durms > 0) {
+				long long sec = g_peps[i].durms / 1000;
+				snprintf(dur, sizeof dur, "%lld:%02lld", sec / 60, sec % 60);
+			} else dur[0] = 0;
+			if (g_peps[i].long_title[0]) snprintf(line, sizeof line, "%s  %s", g_peps[i].title, g_peps[i].long_title);
+			else snprintf(line, sizeof line, "%s", g_peps[i].title);
+			utf8_snip(line, cut, 88);
+			text(20, y + 18, cut, C_FG, 1);
+			if (dur[0]) text(FBW - 18 - text_w(dur, 1), y + 18, dur, C_DIM, 1);
+		}
+	}
+}
+
 static void draw_region(void)
 {
 	int i, cols = 3, gap = 8, mx = 12;
@@ -13851,6 +14191,8 @@ static void render(void)
 	if (state == ST_DL) draw_tasks();
 	if (state == ST_WATCH) draw_watch();
 	if (state == ST_REGION) draw_region();
+	if (state == ST_PGC_HOME) draw_pgc_home();
+	if (state == ST_PGC_DETAIL) draw_pgc_detail();
 	if (state == ST_DYNAMIC) draw_dynamic();
 	if (state == ST_MSG) draw_msg();
 	if (state == ST_MINE) draw_mine();
@@ -14078,15 +14420,17 @@ static void tap(int sx, int sy)
 		}
 		if (sy < TOPH) {
 			if (!query[0] && (g_page_mode == 0 || g_page_mode == 2 || g_page_mode == 3 || g_page_mode == 4 || g_page_mode == 5) && sy >= 44 && sy < 84) {
-				if (sx >= 14 && sx < 66) { do_recommend(); return; }
-				if (sx >= 68 && sx < 120) { do_popular(); return; }
-				if (sx >= 122 && sx < 174) { do_ranking(); return; }
-				if (sx >= 176 && sx < 228) { do_live_list(); return; }
-				if (sx >= 230 && sx < 282) { reg_open(); return; }
+				if (sx >= 8 && sx < 54) { do_recommend(); return; }
+				if (sx >= 58 && sx < 104) { do_popular(); return; }
+				if (sx >= 108 && sx < 154) { do_ranking(); return; }
+				if (sx >= 158 && sx < 204) { do_live_list(); return; }
+				if (sx >= 208 && sx < 254) { reg_open(); return; }
+				if (sx >= 258 && sx < 304) { pgc_open_home(); return; }
 			}
 			if (sy < 44 && sx < 46) {
 				if (g_page_mode == 7) { state = ST_DETAIL; return; }
 				if (g_page_mode == 8) { state = ST_REGION; return; }
+				if (g_page_mode == 9) { state = ST_PGC_HOME; return; }
 				if (g_ed_ok) sed_sync_to_query();
 				state = ST_KBD; qlen = (int)strlen(query); sed_focus(); return;  /* the lens */
 			}
@@ -14095,9 +14439,26 @@ static void tap(int sx, int sy)
 		{
 			int idx = hit_list(sx, sy);
 			if (idx >= 0 && idx < nitems) {
-				if ((g_page_mode == 3 || g_page_mode == 4) && items[idx].roomid > 0) live_open(idx);
+				if (g_page_mode == 9 && items[idx].is_pgc) pgc_open_season(items[idx].season_id);
+				else if ((g_page_mode == 3 || g_page_mode == 4) && items[idx].roomid > 0) live_open(idx);
 				else detail_open(&items[idx]);
 			}
+		}
+		return;
+	}
+	if (state == ST_PGC_HOME) {
+		if (sy < 44) { if (sx < 60) state = ST_LIST; return; }
+		if (sy >= 68) {
+			int i = (sy - 68) / 88, ry = (sy - 68) % 88;
+			if (i >= 0 && i < 5 && ry < 78) do_pgc_list(g_pgc_cats[i].st, LX(g_pgc_cats[i].zh, g_pgc_cats[i].en));
+		}
+		return;
+	}
+	if (state == ST_PGC_DETAIL) {
+		if (sy < 44) { if (sx < 60) state = ST_LIST; return; }
+		if (sy >= 236 && g_pep_n > 0) {
+			int i = (sy - 236 + g_pep_scroll) / 58;
+			if (i >= 0 && i < g_pep_n) play_pgc_ep(i);
 		}
 		return;
 	}
@@ -14256,6 +14617,14 @@ static void ui_swipe(int dy)
 		return;
 	}
 #endif
+	if (state == ST_PGC_DETAIL) {
+		int max = g_pep_totalH - FBH;
+		if (max < 0) max = 0;
+		g_pep_scroll -= dy;
+		if (g_pep_scroll < 0) g_pep_scroll = 0;
+		if (g_pep_scroll > max) g_pep_scroll = max;
+		return;
+	}
 	if (state == ST_WATCH) {
 		int max = g_watch_totalH - (FBH - 78);
 		if (max < 0) max = 0;
