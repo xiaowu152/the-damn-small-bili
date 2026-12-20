@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-32"
-#define APP_VER_W L"gui-32"
+#define APP_VER "gui-33"
+#define APP_VER_W L"gui-33"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -728,8 +728,9 @@ static void win_blit(HDC dc, HWND h)
 	{
 		RECT r; r.left = 0; r.top = 0; r.right = cw; r.bottom = ch;
 		if (ox > 0 || oy > 0 || w < cw || hh < ch) FillRect(g_bdc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
-		if (state == ST_PLAY) SetStretchBltMode(g_bdc, COLORONCOLOR);
-		else SetStretchBltMode(g_bdc, HALFTONE); /* smooth vector text when scaled */
+		/* always HALFTONE: COLORONCOLOR drops rows/cols of in-video text
+		   (hardcoded subtitles, UI text) when a windowed playback is downscaled */
+		SetStretchBltMode(g_bdc, HALFTONE);
 		SetBrushOrgEx(g_bdc, 0, 0, NULL);
 		StretchBlt(g_bdc, ox, oy, w, hh, g_memdc, 0, 0, FBW, FBH, SRCCOPY);
 #ifdef PLAT_WIN
@@ -9264,25 +9265,42 @@ static void mf_geom(IMFSourceReader *rd, int *w, int *h, int *stride)
 
 /* ---- frame conversion: cached nearest-neighbour maps, no per-pixel divide ----
    RGB32: direct copy.  NV12: YUV->RGB + scaling in one pass (skips MF's RGB converter). */
-static int *g_mf_xmap, *g_mf_ymap;
+static int *g_mf_xmap, *g_mf_ymap, *g_mf_x1, *g_mf_y1, *g_mf_xw, *g_mf_yw;
 static int g_mf_svw, g_mf_svh, g_mf_dvw, g_mf_dvh;
 static void mf_build_maps(int vw, int vh, int dw, int dh, int chroma)
 {
 	int i;
-	long long acc, step;
-	if (!g_mf_xmap) { g_mf_xmap = (int *)malloc(sizeof(int) * FBW); g_mf_ymap = (int *)malloc(sizeof(int) * FBH); }
-	if (!g_mf_xmap || !g_mf_ymap) return;
-	acc = 0; step = ((long long)vw << 16) / dw;
-	for (i = 0; i < dw; i++) {
-		int sx = (int)(acc >> 16); if (sx >= vw) sx = vw - 1;
-		g_mf_xmap[i] = chroma ? (sx & ~1) : sx;
-		acc += step;
+	(void)chroma;
+	if (!g_mf_xmap) {
+		g_mf_xmap = (int *)malloc(sizeof(int) * FBW);
+		g_mf_x1   = (int *)malloc(sizeof(int) * FBW);
+		g_mf_xw   = (int *)malloc(sizeof(int) * FBW);
+		g_mf_ymap = (int *)malloc(sizeof(int) * FBH);
+		g_mf_y1   = (int *)malloc(sizeof(int) * FBH);
+		g_mf_yw   = (int *)malloc(sizeof(int) * FBH);
 	}
-	acc = 0; step = ((long long)vh << 16) / dh;
+	if (!g_mf_xmap || !g_mf_x1 || !g_mf_xw || !g_mf_ymap || !g_mf_y1 || !g_mf_yw) return;
+	for (i = 0; i < dw; i++) {
+		double f = ((double)i + 0.5) * vw / dw - 0.5;
+		int i0, w;
+		if (f < 0) f = 0;
+		if (f > vw - 1) f = vw - 1;
+		i0 = (int)f; w = (int)((f - i0) * 256.0 + 0.5);
+		if (i0 >= vw - 1) { i0 = vw - 1; w = 0; }
+		g_mf_xmap[i] = i0;
+		g_mf_x1[i] = i0 + 1 < vw ? i0 + 1 : i0;
+		g_mf_xw[i] = w;
+	}
 	for (i = 0; i < dh; i++) {
-		int sy = (int)(acc >> 16); if (sy >= vh) sy = vh - 1;
-		g_mf_ymap[i] = sy;
-		acc += step;
+		double f = ((double)i + 0.5) * vh / dh - 0.5;
+		int i0, w;
+		if (f < 0) f = 0;
+		if (f > vh - 1) f = vh - 1;
+		i0 = (int)f; w = (int)((f - i0) * 256.0 + 0.5);
+		if (i0 >= vh - 1) { i0 = vh - 1; w = 0; }
+		g_mf_ymap[i] = i0;
+		g_mf_y1[i] = i0 + 1 < vh ? i0 + 1 : i0;
+		g_mf_yw[i] = w;
 	}
 	g_mf_svw = vw; g_mf_svh = vh; g_mf_dvw = dw; g_mf_dvh = dh;
 }
@@ -9376,18 +9394,34 @@ static void mf_blit(const unsigned char *src, DWORD cb, int vw, int vh, int stri
 	if (stride == 0) stride = -rowbytes;
 	if (stride < 0 && -stride < rowbytes) stride = -rowbytes;
 	if (stride > 0 && stride < rowbytes) stride = rowbytes;
-	if (stride > 0) {
+	{
+		int flip = stride < 0;
+		int ast = flip ? -stride : stride;
 		for (dy = 0; dy < dh; dy++) {
-			const unsigned *srow = (const unsigned *)(src + (size_t)g_mf_ymap[dy] * (size_t)stride);
+			int sy0 = g_mf_ymap[dy], sy1 = g_mf_y1[dy], wy = g_mf_yw[dy];
+			const unsigned *r0, *r1;
 			unsigned *drow = (unsigned *)(FB + (size_t)(y0 + dy) * FBLN) + x0;
-			for (dx = 0; dx < dw; dx++) drow[dx] = srow[g_mf_xmap[dx]];
-		}
-	} else {
-		int ast = -stride;
-		for (dy = 0; dy < dh; dy++) {
-			const unsigned *srow = (const unsigned *)(src + (size_t)(vh - 1 - g_mf_ymap[dy]) * (size_t)ast);
-			unsigned *drow = (unsigned *)(FB + (size_t)(y0 + dy) * FBLN) + x0;
-			for (dx = 0; dx < dw; dx++) drow[dx] = srow[g_mf_xmap[dx]];
+			if (flip) { sy0 = vh - 1 - sy0; sy1 = vh - 1 - sy1; }
+			r0 = (const unsigned *)(src + (size_t)sy0 * (size_t)ast);
+			r1 = (const unsigned *)(src + (size_t)sy1 * (size_t)ast);
+			for (dx = 0; dx < dw; dx++) {
+				int ax = g_mf_xmap[dx], bx = g_mf_x1[dx], wx = g_mf_xw[dx];
+				unsigned p00 = r0[ax], p01 = r0[bx], p10 = r1[ax], p11 = r1[bx];
+				int rt, rb, r, g, b;
+				rt = ((int)((p00 >> 16) & 255) << 8) + ((int)((p10 >> 16) & 255) - (int)((p00 >> 16) & 255)) * wy;
+				rb = ((int)((p01 >> 16) & 255) << 8) + ((int)((p11 >> 16) & 255) - (int)((p01 >> 16) & 255)) * wy;
+				r = ((rt << 8) + (rb - rt) * wx) >> 16;
+				rt = ((int)((p00 >> 8) & 255) << 8) + ((int)((p10 >> 8) & 255) - (int)((p00 >> 8) & 255)) * wy;
+				rb = ((int)((p01 >> 8) & 255) << 8) + ((int)((p11 >> 8) & 255) - (int)((p01 >> 8) & 255)) * wy;
+				g = ((rt << 8) + (rb - rt) * wx) >> 16;
+				rt = ((int)(p00 & 255) << 8) + ((int)(p10 & 255) - (int)(p00 & 255)) * wy;
+				rb = ((int)(p01 & 255) << 8) + ((int)(p11 & 255) - (int)(p01 & 255)) * wy;
+				b = ((rt << 8) + (rb - rt) * wx) >> 16;
+				if (r < 0) r = 0; else if (r > 255) r = 255;
+				if (g < 0) g = 0; else if (g > 255) g = 255;
+				if (b < 0) b = 0; else if (b > 255) b = 255;
+				drow[dx] = (unsigned)((r << 16) | (g << 8) | b);
+			}
 		}
 	}
 }

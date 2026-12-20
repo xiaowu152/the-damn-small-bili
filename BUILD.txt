@@ -534,3 +534,11 @@ Windows 与 Android 版本号同步 gui-32；Windows SHA1+嵌套 SHA256 双签 x
 EXE 877,784 B MD5 50a2557b3f9d098e7cfb23095420542d SHA256 9a26ea1b52089426fd79fd01b94c67b1f11ab71c6d3166456dcbe65ab602198e
 Setup 530,198 B MD5 4e74a15942c583e48e0616b99d9d7c08 SHA256 ef8bf23c7f87e61cc584727313a34877e18306daadb2e8be14414927e91da499
 APK 828,000 B MD5 2fb8000349de194b251232bb85691fae SHA256 e1bf3681fbc181da4df96c83cacaae4020d77e1a26722d61fa9f16c915813704
+
+=== gui-33 (2026-12-20) ===
+修复 gui-32 后视频画面内文字仍缺笔画：根因是播放态 win_blit 仍用 COLORONCOLOR 最近邻缩放整个虚画布，视频本身自带的字幕/界面文字（如“修改”被缩成“千”）被丢行丢列；RGB32 视频帧在 mf_blit 第一次缩进 1422x800 时也仍是最近邻采样。
+win_blit 播放状态同样改用 HALFTONE（SetBrushOrgEx 归零）；RGB32 帧缩放改为双线性插值（NV12 路径原本已是双线性），两级缩放都不再丢细笔画。
+Windows 与 Android 版本号同步 gui-33；Windows SHA1+嵌套 SHA256 双签 xiaowu152，APK 重编签名。
+EXE 878,808 B MD5 bd5f63ca8794787e29a0721cb6b78f41 SHA256 2a7405b0741da03e1feb010b9052cf12797aa9739b9a15d36ec4006da960d130
+Setup 530,605 B MD5 d375724089f2e22d4e1d570bddd36d70 SHA256 45e06fc141d7b51ac36e5071faab30dfaace6360a0b270131f5c4ea5d3365669
+APK 828,000 B MD5 81a66fc5c85404e40e18ddd0bee87e54 SHA256 ea7538a59d5225de4cebc4923d66556b90c1dc1b051aaed2ebc20697ad444333
