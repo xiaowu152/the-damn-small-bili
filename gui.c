@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-26"
-#define APP_VER_W L"gui-26"
+#define APP_VER "gui-27"
+#define APP_VER_W L"gui-27"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -249,6 +249,7 @@ static double g_speed = 1.0;               /* 1.0 .. 200.0 free speed */
 static int g_spd_typing; static char g_spd_buf[12];
 static volatile int g_spd_changed;
 static int g_spd_unlock;                  /* 0 = capped at 2x, 1 = up to 200x (settings toggle) */
+static int g_dl_qn = 64;                  /* download-only quality, independent of playback g_qn */
 static int g_dm_typing; static char g_dm_toast[120]; static volatile int g_dm_redraw; static volatile long long g_ply_cur_ms;
 static void dm_submit(void); static void dm_cancel(void); static void dm_place(void); static void dm_focus(void);
 #ifndef PLAT_WIN
@@ -260,6 +261,8 @@ static int g_volume = 100;                  /* 0..100 */
 static int g_dm_show = 1;                   /* danmaku on/off */
 static int g_home_hot;                     /* 0 start on recommend, 1 start on hot */
 static int g_ply_local;                     /* currently playing a cached local file */
+static long long g_resume_ms;               /* pending resume position for next Windows playback start */
+static long long g_prog_last_write_sec;     /* throttle periodic resume progress writes */
 static char g_ply_title[140];              /* current video title for the player overlay */
 static int state;
 /* language + play session state is shared by every backend */
@@ -287,11 +290,13 @@ static long long g_cur_cid;    /* page being played, 0 = unknown (cid can exceed
 static long long g_rv_cid;     /* page the resolver should fetch, 0 = ask view */
 #ifndef PLAT_ANDROID
 /* desktop: the language sheet lives in c (android uses the java LangView) */
-static int g_lang_sheet, g_lang_close, g_about_sheet;
+static int g_lang_sheet, g_lang_close, g_about_sheet, g_dl_sheet;
 static void open_lang_sheet(int with_close);
+static void lang_save(int v);
 static void j_open_settings(void) { open_lang_sheet(1); }
 #endif
 static void history_open(void);
+static const char *qn_label(int q);
 static void follow_open(void);
 static void follow_open_user(long long mid, int mode, int back_state);
 static void watch_open(void);
@@ -1074,6 +1079,7 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 			return 0;
 		}
 		if (g_lang_sheet && wp == VK_ESCAPE) { g_lang_sheet = 0; g_about_sheet = 0; return 0; }
+		if (g_dl_sheet && wp == VK_ESCAPE) { g_dl_sheet = 0; return 0; }
 		if (state == ST_COMMENTS && wp == VK_ESCAPE) { if (cm_sub) cm_close_sub(); else state = ST_DETAIL; return 0; }
 		if (state == ST_DETAIL && wp == VK_ESCAPE) { if (g_dt_from_user) { g_dt_from_user = 0; state = ST_USER; } else state = ST_LIST; return 0; }
 		if (state == ST_USER && wp == VK_ESCAPE) { state = g_us_from; return 0; }
@@ -3532,6 +3538,132 @@ static void history_add(const char *bvid, const char *title, const char *owner, 
 	history_save();
 }
 
+/* ---------------- playback resume progress (bvid + cid) ---------------- */
+typedef struct { char bvid[16]; long long cid, pos_ms, dur_ms, ts; } ProgEnt;
+#define MAXPROG 400
+static ProgEnt g_prog[MAXPROG];
+static int g_prog_n, g_prog_loaded;
+
+static void progress_path(char *out, size_t n)
+{
+#ifdef PLAT_WIN
+	const char *ad = getenv("APPDATA");
+	char base[400];
+	if (ad && *ad) snprintf(base, sizeof base, "%s\\the-damn-small-bili", ad);
+	else snprintf(base, sizeof base, "dmsbili_data");
+	CreateDirectoryA(base, NULL);
+	snprintf(out, n, "%s\\progress.tsv", base);
+#elif defined(PLAT_ANDROID)
+	snprintf(out, n, "progress.tsv");
+#else
+	const char *h = getenv("HOME");
+	if (h && *h) {
+		char base[380];
+		snprintf(base, sizeof base, "%s/.cache", h);
+		mkdir(base, 0755);
+		snprintf(base, sizeof base, "%s/.cache/dmsbili", h);
+		mkdir(base, 0755);
+		snprintf(out, n, "%s/.cache/dmsbili/progress.tsv", h);
+	} else snprintf(out, n, "progress.tsv");
+#endif
+}
+
+static void progress_load(void)
+{
+	char p[540], line[256]; FILE *f;
+	if (g_prog_loaded) return;
+	g_prog_loaded = 1;
+	g_prog_n = 0;
+	progress_path(p, sizeof p);
+	f = fopen(p, "rb");
+	if (!f) return;
+	while (g_prog_n < MAXPROG && fgets(line, sizeof line, f)) {
+		char bv[20] = ""; long long cid = 0, pos = 0, dur = 0, ts = 0;
+		int l = (int)strlen(line);
+		while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+		if (sscanf(line, "%15[^\t]\t%lld\t%lld\t%lld\t%lld", bv, &cid, &pos, &dur, &ts) != 5) continue;
+		if (!bv[0] || cid <= 0 || pos < 0) continue;
+		memset(&g_prog[g_prog_n], 0, sizeof(ProgEnt));
+		snprintf(g_prog[g_prog_n].bvid, sizeof g_prog[g_prog_n].bvid, "%s", bv);
+		g_prog[g_prog_n].cid = cid;
+		g_prog[g_prog_n].pos_ms = pos;
+		g_prog[g_prog_n].dur_ms = dur > 0 ? dur : 0;
+		g_prog[g_prog_n].ts = ts;
+		g_prog_n++;
+	}
+	fclose(f);
+}
+
+static void progress_save_file(void)
+{
+	char p[540]; FILE *f; int i;
+	progress_path(p, sizeof p);
+	f = fopen(p, "wb");
+	if (!f) return;
+	for (i = 0; i < g_prog_n; i++)
+		fprintf(f, "%s\t%lld\t%lld\t%lld\t%lld\n", g_prog[i].bvid, g_prog[i].cid, g_prog[i].pos_ms, g_prog[i].dur_ms, g_prog[i].ts);
+	fclose(f);
+}
+
+/* returns saved position in ms; cid<=0 means "latest page for this bvid" */
+static long long progress_get(const char *bvid, long long cid, long long *dur_out)
+{
+	int i, best = -1;
+	long long bestts = -1;
+	if (dur_out) *dur_out = 0;
+	if (!bvid || !bvid[0]) return 0;
+	progress_load();
+	for (i = 0; i < g_prog_n; i++) {
+		if (strcmp(g_prog[i].bvid, bvid)) continue;
+		if (cid > 0 && g_prog[i].cid != cid) continue;
+		if (g_prog[i].ts > bestts) { bestts = g_prog[i].ts; best = i; }
+	}
+	if (best < 0) return 0;
+	if (dur_out) *dur_out = g_prog[best].dur_ms;
+	return g_prog[best].pos_ms;
+}
+
+static void progress_del(const char *bvid, long long cid)
+{
+	int i, j, changed = 0;
+	if (!bvid || !bvid[0] || cid <= 0) return;
+	progress_load();
+	for (i = 0; i < g_prog_n; i++) {
+		if (!strcmp(g_prog[i].bvid, bvid) && g_prog[i].cid == cid) {
+			for (j = i; j < g_prog_n - 1; j++) g_prog[j] = g_prog[j + 1];
+			g_prog_n--;
+			changed = 1;
+			break;
+		}
+	}
+	if (changed) progress_save_file();
+}
+
+static void progress_set(const char *bvid, long long cid, long long pos_ms, long long dur_ms)
+{
+	int i, j, found = -1;
+	if (!bvid || !bvid[0] || cid <= 0 || pos_ms < 3000) return;
+	progress_load();
+	for (i = 0; i < g_prog_n; i++) {
+		if (!strcmp(g_prog[i].bvid, bvid) && g_prog[i].cid == cid) { found = i; break; }
+	}
+	if (found >= 0) {
+		for (j = found; j > 0; j--) g_prog[j] = g_prog[j - 1];
+		g_prog_n--;
+	} else {
+		if (g_prog_n >= MAXPROG) g_prog_n = MAXPROG - 1;
+		for (j = g_prog_n; j > 0; j--) g_prog[j] = g_prog[j - 1];
+	}
+	memset(&g_prog[0], 0, sizeof(ProgEnt));
+	snprintf(g_prog[0].bvid, sizeof g_prog[0].bvid, "%s", bvid);
+	g_prog[0].cid = cid;
+	g_prog[0].pos_ms = pos_ms;
+	g_prog[0].dur_ms = dur_ms > 0 ? dur_ms : 0;
+	g_prog[0].ts = (long long)time(NULL);
+	g_prog_n++;
+	progress_save_file();
+}
+
 static void draw_history(void)
 {
 	int y, i;
@@ -3566,6 +3698,19 @@ static void draw_history(void)
 			snprintf(sub, sizeof sub, "%s  %s", g_hist[i].owner, ds);
 			utf8_snip(sub, cut, 72);
 			text(12, y + 34, cut, C_DIM, 1);
+			{
+				long long pdur = 0, ppos = progress_get(g_hist[i].bvid, 0, &pdur);
+				if (ppos > 3000) {
+					int bw = FBW - 24, fw = 0;
+					if (pdur > 0) {
+						fw = (int)((double)ppos * (double)bw / (double)pdur);
+						if (fw > bw) fw = bw;
+						if (fw < 4) fw = 4;
+					}
+					fill(12, y + 59, bw, 2, C_SEL);
+					if (fw > 0) fill(12, y + 59, fw, 2, C_ACC);
+				}
+			}
 		}
 		fill(12, y + 65, FBW - 24, 1, C_SEL);
 	}
@@ -6128,71 +6273,219 @@ static void dl_tap(int sx, int sy)
 	}
 }
 
-static void dl_add_current(void)
-{
+#define MAXBATCH 64
+static struct { char bvid[16]; char title[160]; long long cid; } g_batch[MAXBATCH];
+static int g_batch_n, g_batch_i, g_batch_ok, g_batch_dup, g_batch_fail;
+
 #ifdef PLAT_WIN
+static int dl_add_one(const char *bvid, long long cid, const char *title, int qn)
+{
 	char url[4096], aurl[4096], path[560];
-	char *v, *a = NULL;
-	int i, slot = -1, qn = g_qn;
-	long long cid = g_dt.cid;
-	char bv[16], title[160];
-	if (!g_dt.loaded || !g_dt.bvid[0] || cid <= 0) { snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("详情还没加载完", "Details not ready")); return; }
-	snprintf(bv, sizeof bv, "%s", g_dt.bvid);
-	snprintf(title, sizeof title, "%s", g_dt.title[0] ? g_dt.title : g_dt.bvid);
+	int i, j;
+	if (!bvid || !bvid[0] || cid <= 0) return -1;
 	dl_lock();
-	for (i = 0; i < MAXTASKS; i++) {
-		if (g_tasks[i].used && !strcmp(g_tasks[i].bvid, bv) && g_tasks[i].cid == cid) {
-			dl_unlock();
-			snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("已在下载列表中", "Already in download list"));
-			return;
-		}
-	}
-	for (i = 0; i < MAXTASKS; i++) if (!g_tasks[i].used) { slot = i; break; }
+	for (i = 0; i < MAXTASKS; i++)
+		if (g_tasks[i].used && !strcmp(g_tasks[i].bvid, bvid) && g_tasks[i].cid == cid) { dl_unlock(); return 1; }
+	for (i = 0; i < MAXTASKS; i++) if (!g_tasks[i].used) break;
 	dl_unlock();
-	if (slot < 0) { snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("下载任务已满（最多 24 个）", "Download list is full (24)")); return; }
-	{
-		char diag[900];
-		long long oldcid = g_cur_cid;
-		snprintf(diag, sizeof diag, "%s", g_play_diag);
-		g_qn = qn;
-		v = play_urls(bv, cid, &a);
-		g_cur_cid = oldcid;
-		if (g_play_diag[0] && !diag[0]) g_play_diag[0] = 0;
-	}
-	if (!v || !v[0]) { free(v); free(a); snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("解析下载地址失败，可能被风控或需要登录", "Failed to resolve download address")); return; }
+	if (i >= MAXTASKS) return 2;
+	url[0] = 0; aurl[0] = 0;
+	if (!dl_resolve(bvid, cid, qn, url, sizeof url, aurl, sizeof aurl)) return -1;
 	dl_lock();
-	/* re-check slot / duplicate after the network call */
-	for (i = 0; i < MAXTASKS; i++) {
-		if (g_tasks[i].used && !strcmp(g_tasks[i].bvid, bv) && g_tasks[i].cid == cid) {
-			dl_unlock(); free(v); free(a);
-			snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("已在下载列表中", "Already in download list"));
-			return;
-		}
-	}
-	for (i = 0; i < MAXTASKS; i++) if (!g_tasks[i].used) { slot = i; break; }
-	if (slot < 0) { dl_unlock(); free(v); free(a); snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("下载任务已满（最多 24 个）", "Download list is full (24)")); return; }
+	for (j = 0; j < MAXTASKS; j++)
+		if (g_tasks[j].used && !strcmp(g_tasks[j].bvid, bvid) && g_tasks[j].cid == cid) { dl_unlock(); return 1; }
+	for (j = 0; j < MAXTASKS; j++) if (!g_tasks[j].used) break;
+	if (j >= MAXTASKS) { dl_unlock(); return 2; }
 	{
-		DlTask *t = &g_tasks[slot];
+		DlTask *t = &g_tasks[j];
 		memset(t, 0, sizeof *t);
 		t->used = 1; t->status = DL_Q; t->qn = qn; t->cid = cid;
-		snprintf(t->bvid, sizeof t->bvid, "%s", bv);
-		snprintf(t->title, sizeof t->title, "%s", title);
-		snprintf(t->url, sizeof t->url, "%s", v);
-		if (a && a[0]) snprintf(t->aurl, sizeof t->aurl, "%s", a);
-		cache_file_path_q(bv, cid, qn, path, sizeof path);
+		snprintf(t->bvid, sizeof t->bvid, "%s", bvid);
+		snprintf(t->title, sizeof t->title, "%s", title && title[0] ? title : bvid);
+		snprintf(t->url, sizeof t->url, "%s", url);
+		if (aurl[0]) snprintf(t->aurl, sizeof t->aurl, "%s", aurl);
+		cache_file_path_q(bvid, cid, qn, path, sizeof path);
 		snprintf(t->path, sizeof t->path, "%s", path);
 		snprintf(t->part, sizeof t->part, "%s.part", path);
 		t->resolved_at = (long long)time(NULL);
 	}
 	dl_save_locked();
 	dl_unlock();
-	free(v); free(a);
 	dl_kick();
-	snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("已加入下载：离线缓存页右上角「任务」查看", "Added to downloads: Cache > Tasks"));
-#else
-	snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("下载管理目前仅 Windows 桌面版支持", "Downloads are Windows-desktop only"));
-#endif
+	return 0;
 }
+
+static const int DL_Q_LIST[4] = { 16, 32, 64, 80 };
+
+static void dl_add_current_toast(int rc)
+{
+	if (rc == 0) snprintf(g_dt_msg, sizeof g_dt_msg, LX("已加入下载（%s）：离线缓存页右上角「任务」查看", "Added (%s): Cache > Tasks"), qn_label(g_dl_qn));
+	else if (rc == 1) snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("已在下载列表中", "Already in download list"));
+	else if (rc == 2) snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("下载任务已满（最多 24 个）", "Download list is full (24)"));
+	else snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("解析下载地址失败，可能被风控或需要登录", "Failed to resolve download address"));
+}
+
+static void dl_add_current(void)
+{
+	if (!g_dt.loaded || !g_dt.bvid[0] || g_dt.cid <= 0) { snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("详情还没加载完", "Details not ready")); return; }
+	dl_add_current_toast(dl_add_one(g_dt.bvid, g_dt.cid, g_dt.title[0] ? g_dt.title : g_dt.bvid, g_dl_qn));
+}
+
+static void dl_batch_start(void)
+{
+	int i, used = 0, avail;
+	if (!g_dt.loaded || g_npages <= 0) { snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("选集还没加载完", "Episodes not ready")); return; }
+	dl_lock();
+	for (i = 0; i < MAXTASKS; i++) if (g_tasks[i].used) used++;
+	dl_unlock();
+	avail = MAXTASKS - used;
+	if (avail <= 0) { snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("下载任务已满（最多 24 个）", "Download list is full (24)")); return; }
+	g_batch_n = 0; g_batch_i = 0; g_batch_ok = g_batch_dup = g_batch_fail = 0;
+	for (i = 0; i < g_npages && g_batch_n < avail && g_batch_n < MAXBATCH; i++) {
+		int k, exists = 0;
+		if (g_pages[i].cid <= 0) continue;
+		dl_lock();
+		for (k = 0; k < MAXTASKS; k++) if (g_tasks[k].used && !strcmp(g_tasks[k].bvid, g_pages[i].bvid) && g_tasks[k].cid == g_pages[i].cid) { exists = 1; break; }
+		dl_unlock();
+		if (exists) { g_batch_dup++; continue; }
+		snprintf(g_batch[g_batch_n].bvid, sizeof g_batch[g_batch_n].bvid, "%s", g_pages[i].bvid);
+		snprintf(g_batch[g_batch_n].title, sizeof g_batch[g_batch_n].title, "%s", g_pages[i].part[0] ? g_pages[i].part : g_dt.title);
+		g_batch[g_batch_n].cid = g_pages[i].cid;
+		g_batch_n++;
+	}
+	if (g_batch_n <= 0) { snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("全部 P 都已在下载列表中", "All episodes are already queued")); return; }
+	snprintf(g_dt_msg, sizeof g_dt_msg, LX("批量下载：准备解析 %d 个 P...", "Batch: resolving %d episodes..."), g_batch_n);
+}
+
+/* called once per UI loop so a long multi-P list does not freeze the window */
+static int batch_tick(void)
+{
+	int idx, rc;
+	if (g_batch_i >= g_batch_n) return 0;
+	idx = g_batch_i++;
+	rc = dl_add_one(g_batch[idx].bvid, g_batch[idx].cid, g_batch[idx].title, g_dl_qn);
+	if (rc == 0) g_batch_ok++;
+	else if (rc == 1) g_batch_dup++;
+	else { g_batch_fail++; if (rc == 2) g_batch_i = g_batch_n; }
+	if (g_batch_i < g_batch_n) {
+		snprintf(g_dt_msg, sizeof g_dt_msg, LX("批量下载：正在解析 %d/%d（已加入 %d）", "Batch: resolving %d/%d (%d queued)"), g_batch_i + 1, g_batch_n, g_batch_ok);
+	} else if (g_batch_fail > 0 && g_batch_ok == 0 && g_batch_dup == 0) {
+		snprintf(g_dt_msg, sizeof g_dt_msg, LX("批量下载失败：解析了 0 个（见失败任务提示）", "Batch failed: 0 resolved"));
+	} else {
+		snprintf(g_dt_msg, sizeof g_dt_msg, LX("批量下载完成：加入 %d 个，跳过 %d 个，失败 %d 个", "Batch done: %d queued, %d skipped, %d failed"), g_batch_ok, g_batch_dup, g_batch_fail);
+	}
+	return 1;
+}
+#else
+static int batch_tick(void) { return 0; }
+#endif
+
+#ifdef PLAT_WIN
+static void dl_sheet_geom(int *top, int *ph)
+{
+	*ph = 284;
+	if (*ph > FBH - 12) *ph = FBH - 12;
+	*top = (FBH - *ph) / 2;
+}
+
+static void dl_sheet_chip_rect(int i, int top, int *x, int *y, int *w, int *h)
+{
+	int gap = 8, cw = (FBW - 56 - 3 * gap) / 4;
+	if (cw < 40) cw = 40;
+	*x = 28 + i * (cw + gap);
+	*y = top + 72;
+	*w = cw;
+	*h = 36;
+}
+
+static void dl_sheet_act_rect(int idx, int top, int *x, int *y, int *w, int *h)
+{
+	*x = 28;
+	*w = FBW - 56;
+	*h = idx == 2 ? 36 : 40;
+	*y = top + (idx == 0 ? 122 : (idx == 1 ? 170 : 222));
+}
+
+static void draw_dl_sheet(void)
+{
+	int top, ph, i;
+	char bb[100];
+	dl_sheet_geom(&top, &ph);
+	fill(0, 0, FBW, FBH, 0x0e1116);
+	fill(16, top, FBW - 32, ph, 0x12181f);
+	fill(16, top, FBW - 32, 2, C_ACC);
+	text(28, top + 14, LX("下载设置", "Download options"), C_FG, 1);
+	text(FBW - 28 - text_w(qn_label(g_dl_qn), 1), top + 14, qn_label(g_dl_qn), C_ACC, 1);
+	text(28, top + 46, LX("下载清晰度（独立于播放清晰度）", "Download quality (separate from playback)"), C_DIM, 1);
+	for (i = 0; i < 4; i++) {
+		int x, y, w, h, on = (DL_Q_LIST[i] == g_dl_qn), tw;
+		const char *lb = qn_label(DL_Q_LIST[i]);
+		dl_sheet_chip_rect(i, top, &x, &y, &w, &h);
+		fill(x, y, w, h, on ? 0x14232b : C_CARD);
+		fill(x, y, 3, h, on ? C_ACC : C_SEL);
+		tw = text_w(lb, 1);
+		text(x + (w - tw) / 2, y + 10, lb, on ? C_ACC : C_FG, 1);
+	}
+	{
+		int x, y, w, h, tw;
+		const char *lb = LX("下载当前 P", "Download current P");
+		dl_sheet_act_rect(0, top, &x, &y, &w, &h);
+		fill(x, y, w, h, C_ACC);
+		tw = text_w(lb, 1);
+		text(x + (w - tw) / 2, y + 12, lb, 0xffffff, 1);
+		dl_sheet_act_rect(1, top, &x, &y, &w, &h);
+		if (g_npages > 1) {
+			snprintf(bb, sizeof bb, LX("批量下载全部 P（%d）", "Download all %d P"), g_npages);
+			fill(x, y, w, h, C_CARD);
+		} else {
+			snprintf(bb, sizeof bb, "%s", LX("批量下载全部 P（仅多 P 视频）", "Download all P (multi-P only)"));
+			fill(x, y, w, h, 0x14181e);
+		}
+		tw = text_w(bb, 1);
+		text(x + (w - tw) / 2, y + 12, bb, g_npages > 1 ? C_FG : C_DIM, 1);
+		dl_sheet_act_rect(2, top, &x, &y, &w, &h);
+		fill(x, y, w, h, C_SEL);
+		lb = LX("取消", "Cancel");
+		tw = text_w(lb, 1);
+		text(x + (w - tw) / 2, y + 10, lb, C_FG, 1);
+	}
+}
+
+static int dl_sheet_tap(int sx, int sy)
+{
+	int top, ph, i, x, y, w, h;
+	if (!g_dl_sheet) return 0;
+	dl_sheet_geom(&top, &ph);
+	for (i = 0; i < 4; i++) {
+		dl_sheet_chip_rect(i, top, &x, &y, &w, &h);
+		if (sx >= x && sx < x + w && sy >= y && sy < y + h) {
+			g_dl_qn = DL_Q_LIST[i];
+			lang_save(g_lang);
+			return 1;
+		}
+	}
+	dl_sheet_act_rect(0, top, &x, &y, &w, &h);
+	if (sx >= x && sx < x + w && sy >= y && sy < y + h) { g_dl_sheet = 0; dl_add_current(); return 1; }
+	dl_sheet_act_rect(1, top, &x, &y, &w, &h);
+	if (sx >= x && sx < x + w && sy >= y && sy < y + h) {
+		if (g_npages > 1) { g_dl_sheet = 0; dl_batch_start(); }
+		return 1;
+	}
+	dl_sheet_act_rect(2, top, &x, &y, &w, &h);
+	if (sx >= x && sx < x + w && sy >= y && sy < y + h) { g_dl_sheet = 0; return 1; }
+	if (sy < top || sy >= top + ph || sx < 16 || sx >= FBW - 16) g_dl_sheet = 0;
+	return 1;
+}
+
+static void dl_sheet_open(void)
+{
+	if (!g_dt.loaded || !g_dt.bvid[0] || g_dt.cid <= 0) { snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("详情还没加载完", "Details not ready")); return; }
+	g_lang_sheet = 0; g_about_sheet = 0;
+	g_dl_sheet = 1;
+}
+#else
+static void dl_sheet_open(void) { snprintf(g_dt_msg, sizeof g_dt_msg, "%s", LX("下载管理目前仅 Windows 桌面版支持", "Downloads are Windows-desktop only")); }
+#endif
 
 /* ---------------- play ---------------- */
 
@@ -10736,14 +11029,42 @@ static void ds_seek(LONGLONG pos)
 	if (g_ds.mc) g_ds.mc->lpVtbl->Run(g_ds.mc);
 }
 
+#ifdef PLAT_WIN
+static void progress_track(LONGLONG cur, LONGLONG dur)
+{
+	long long sec = (long long)(cur / 10000000LL);
+	long long dm;
+	if (sec < 3) return;
+	if (sec - g_prog_last_write_sec < 5) return;
+	g_prog_last_write_sec = sec;
+	if (!g_cur_bvid[0] || g_cur_cid <= 0) return;
+	dm = dur > 0 ? (long long)(dur / 10000LL) : 0;
+	if (dm > 0 && sec * 1000LL >= dm - 10000LL) return;
+	progress_set(g_cur_bvid, g_cur_cid, sec * 1000LL, dm);
+}
+
+static void progress_finish(LONGLONG cur, LONGLONG dur)
+{
+	long long pm = (long long)(cur / 10000LL);
+	long long dm = dur > 0 ? (long long)(dur / 10000LL) : 0;
+	if (!g_cur_bvid[0] || g_cur_cid <= 0 || pm < 3000) return;
+	if (dm > 0 && pm >= dm - 10000LL) { progress_del(g_cur_bvid, g_cur_cid); return; }
+	if (dm > 0 && pm > dm) pm = dm;
+	progress_set(g_cur_bvid, g_cur_cid, pm, dm);
+}
+#endif
+
 static int win_ds_play(const wchar_t *wpath)
 {
 	PlyUi u; MSG msg;
 	ULONGLONG t0; LONGLONG base = -1; ULONGLONG due = 0;
 	unsigned char *basef; size_t fsz = (size_t)FBW * FBH * 4;
 	int rc = 0, was_paused = 0;
+	long long resume_ms;
 
 	g_win_stop = 0; g_ply_dn = g_ply_up = g_ply_mv = 0; g_pause_req = 0; g_seek_rel = 0;
+	resume_ms = g_resume_ms; g_resume_ms = 0;
+	g_prog_last_write_sec = 0;
 	memset(&u, 0, sizeof u);
 	u.dur = g_ds.dur;
 	basef = (unsigned char *)malloc(fsz);
@@ -10759,7 +11080,12 @@ static int win_ds_play(const wchar_t *wpath)
 		}
 		if (ba) { g_ds_basic_audio = ba; }
 	}
-	if (g_ds.mc) g_ds.mc->lpVtbl->Run(g_ds.mc);
+	if (resume_ms > 3000 && (g_ds.dur <= 0 || resume_ms * 10000LL < g_ds.dur - 10000000LL)) {
+		LONGLONG sp = (LONGLONG)resume_ms * 10000LL;
+		ds_seek(sp);
+		u.cur = sp; g_ply_cur_ms = resume_ms;
+		g_aud_seek_pos = sp; g_aud_seek_flag = 1;
+	} else if (g_ds.mc) g_ds.mc->lpVtbl->Run(g_ds.mc);
 	t0 = GetTickCount64();
 
 	for (;;) {
@@ -10814,7 +11140,7 @@ static int win_ds_play(const wchar_t *wpath)
 		if (WaitForSingleObject(g_ds.ev_ready, 0) != WAIT_OBJECT_0) continue;
 		{
 			LONGLONG ts = g_ds.ts;
-			if (ts > 0) { u.cur = ts; g_ply_cur_ms = (long long)(ts / 10000LL); }
+			if (ts > 0) { u.cur = ts; g_ply_cur_ms = (long long)(ts / 10000LL); progress_track(u.cur, u.dur); }
 			if (base < 0) base = ts;
 			due = t0 + (ULONGLONG)((double)(ts - base) / (10000.0 * g_speed));
 			if (due > GetTickCount64() + 500) due = GetTickCount64() + 500;
@@ -10860,6 +11186,7 @@ static int win_ds_play(const wchar_t *wpath)
 		}
 	}
 done:
+	progress_finish(u.cur, u.dur);
 	ds_cleanup();
 	if (g_ds_basic_audio) { g_ds_basic_audio->lpVtbl->Release(g_ds_basic_audio); g_ds_basic_audio = NULL; }
 	g_ds_audio_ok = 0; g_ds_vol_have = 0;
@@ -11529,11 +11856,14 @@ static int win_mf_play(const char *vurl)
 	unsigned char *basef = NULL;
 	size_t fsz = (size_t)FBW * FBH * 4;
 	char cpath[MAX_PATH + 64];
+	long long resume_ms;
 
 	g_win_stop = 0;
 	g_ply_dn = g_ply_up = g_ply_mv = 0;
 	g_pause_req = 0; g_seek_rel = 0;
 	g_ply_local = 0;
+	resume_ms = g_resume_ms; g_resume_ms = 0;
+	g_prog_last_write_sec = 0;
 	memset(&u, 0, sizeof u);
 	dg[0] = 0;
 	GetTempPathA(MAX_PATH, tpath);
@@ -11544,7 +11874,7 @@ static int win_mf_play(const char *vurl)
 		g_ply_local = 1;
 		MultiByteToWideChar(CP_ACP, 0, vurl + 5, -1, wpath, MAX_PATH + 32);
 		tmpfile_used = 1;
-		if (ds_open(wpath) == 0) return win_ds_play(wpath);
+		if (ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath); }
 		hr1 = mf_try_open(wpath, &rd);
 		snprintf(dg, sizeof(dg), "local file open hr=0x%08lX", (unsigned long)hr1);
 	} else {
@@ -11556,7 +11886,7 @@ static int win_mf_play(const char *vurl)
 				CloseHandle(hf);
 				if (sz > 50000) {
 					MultiByteToWideChar(CP_ACP, 0, cpath, -1, wpath, MAX_PATH + 32);
-					if (ds_open(wpath) == 0) return win_ds_play(wpath);
+					if (ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath); }
 					hr1 = mf_try_open(wpath, &rd);
 					if (rd) tmpfile_used = 1;   /* cached file: keep it, audio from it */
 				}
@@ -11569,8 +11899,11 @@ static int win_mf_play(const char *vurl)
 		/* stream the video straight through the loopback relay + LAV/DirectShow:
 		   no full-file download, no disk cache growth. */
 		int opened = 0;
-		int drc = win_ds_stream_play(vurl, &opened);
+		int drc;
+		g_resume_ms = resume_ms;
+		drc = win_ds_stream_play(vurl, &opened);
 		if (opened) return drc;
+		g_resume_ms = 0;
 		snprintf(dg, sizeof(dg), "ds stream open fail: %s", g_ds_diag[0] ? g_ds_diag : "n/a");
 	}
 
@@ -11592,6 +11925,16 @@ static int win_mf_play(const char *vurl)
 	u.dur = mf_duration(rd);
 	basef = malloc(fsz);
 	aud_start(tmpfile_used ? wpath : wurl);
+	if (resume_ms > 3000 && (u.dur <= 0 || resume_ms * 10000LL < u.dur - 10000000LL)) {
+		PROPVARIANT pv;
+		LONGLONG sp = (LONGLONG)resume_ms * 10000LL;
+		ZeroMemory(&pv, sizeof pv);
+		pv.vt = VT_I8; pv.hVal.QuadPart = sp;
+		rd->lpVtbl->SetCurrentPosition(rd, &GUID_NULL, &pv);
+		u.cur = sp; g_ply_cur_ms = resume_ms;
+		g_aud_seek_pos = sp; g_aud_seek_flag = 1;
+		base = -1;
+	}
 	t0 = GetTickCount64();
 	for (;;) {
 		DWORD idx = 0, flags = 0;
@@ -11635,7 +11978,7 @@ static int win_mf_play(const char *vurl)
 		if (!smp) continue;
 
 		skip = 0;
-		if (ts > 0) { u.cur = ts; g_ply_cur_ms = (long long)(ts / 10000LL); }
+		if (ts > 0) { u.cur = ts; g_ply_cur_ms = (long long)(ts / 10000LL); progress_track(u.cur, u.dur); }
 		/* pace against the sample timestamp so it is not a fast-forward */
 		if (ts > 0 && !dirty) {
 			if (base < 0) { base = ts; old_base = ts; }
@@ -11696,6 +12039,7 @@ static int win_mf_play(const char *vurl)
 		}
 	}
 
+	progress_finish(u.cur, u.dur);
 	aud_stop();
 	free(basef);
 	rd->lpVtbl->Release(rd);
@@ -11725,6 +12069,7 @@ static void play_cached(int i)
 		if (l > 0 && l < 16) { memcpy(bv, c->name, (size_t)l); bv[l] = 0; cid = us ? atoll(us + 1) : 0; }
 		snprintf(g_cur_bvid, sizeof g_cur_bvid, "%s", bv);
 		g_cur_cid = cid;
+		g_resume_ms = progress_get(g_cur_bvid, g_cur_cid, NULL);
 		if (cid > 0) { dm_kick(cid); sub_kick(bv, cid); }
 	}
 	state = ST_PLAY;
@@ -11795,6 +12140,8 @@ static int play_item(Item *it)
 	return 0;
 #else
 	state = ST_PLAY;
+	snprintf(g_cur_bvid, sizeof g_cur_bvid, "%s", it->bvid);
+	g_cur_cid = 0;
 
 	fill(0, 0, FBW, FBH, 0x000000);
 	text(20, FBH / 2 - 20, TR(S_RESOLVE), C_DIM, 2);
@@ -11826,6 +12173,7 @@ static int play_item(Item *it)
 		int mr;
 		for (;;) {
 			snprintf(g_ply_title, sizeof(g_ply_title), "%s", it->title);
+			g_resume_ms = progress_get(g_cur_bvid, g_cur_cid, NULL);
 			mr = win_mf_play(vurl);
 			if (mr == 2) {
 				/* quality switched from the overlay: resolve again and replay */
@@ -12390,7 +12738,7 @@ static void lang_save(int v)
 	const char *h = getenv("HOME");
 	if (h && *h) { snprintf(p, sizeof(p), "%s/.dmsbili.lang", h); f = fopen(p, "w"); }
 #endif
-	if (f) { fprintf(f, "%d %d %d %d\n", v, g_spd_unlock, g_home_hot, g_dm_show); fclose(f); }
+	if (f) { fprintf(f, "%d %d %d %d %d\n", v, g_spd_unlock, g_home_hot, g_dm_show, g_dl_qn); fclose(f); }
 }
 
 static int lang_load(void)
@@ -12405,11 +12753,15 @@ static int lang_load(void)
 	if (h && *h) { snprintf(p, sizeof(p), "%s/.dmsbili.lang", h); f = fopen(p, "r"); }
 #endif
 	if (f) {
-		int u = 0, hh = 0, dm = 1;
+		int u = 0, hh = 0, dm = 1, dq = 64;
 		if (fscanf(f, "%d", &v) != 1) v = -1;
 		if (fscanf(f, "%d", &u) == 1) g_spd_unlock = u ? 1 : 0;
 		if (fscanf(f, "%d", &hh) == 1) g_home_hot = hh ? 1 : 0;
 		if (fscanf(f, "%d", &dm) == 1) g_dm_show = dm ? 1 : 0;
+		if (fscanf(f, "%d", &dq) == 1) {
+			if (dq != 16 && dq != 32 && dq != 64 && dq != 80) dq = 64;
+			g_dl_qn = dq;
+		}
 		fclose(f);
 	}
 	if (v < 0 || v > 5) v = -1;
@@ -12641,6 +12993,9 @@ static void render(void)
 	if (state == ST_MINE) draw_mine();
 	if (state == ST_LIST || state == ST_MINE) draw_bottom_nav(state == ST_MINE ? 1 : 0);
 	if (state == ST_LIST && g_item_menu >= 0) draw_item_menu();
+#ifdef PLAT_WIN
+	if (g_dl_sheet) draw_dl_sheet();
+#endif
 }
 
 static int hit_list(int sx, int sy)
@@ -12661,6 +13016,9 @@ static void tap(int sx, int sy)
 #ifndef PLAT_ANDROID
 	/* settings / about sheet is modal: it must swallow taps in EVERY state (Mine/DL/etc.) */
 	if (g_lang_sheet) { lang_sheet_tap(sx, sy); return; }
+#endif
+#ifdef PLAT_WIN
+	if (g_dl_sheet) { dl_sheet_tap(sx, sy); return; }
 #endif
 	if (state == ST_DL) { dl_tap(sx, sy); return; }
 #ifndef PLAT_ANDROID
@@ -12922,7 +13280,7 @@ static void tap(int sx, int sy)
 			int ag = 6, aw = (FBW - 24 - 5 * ag) / 6, ax0 = (FBW - (6 * aw + 5 * ag)) / 2;
 			int ai = (sx - ax0) / (aw + ag);
 			if (sx >= ax0 && ai >= 0 && ai < 6 && (sx - ax0) % (aw + ag) < aw) {
-				if (ai == 5) dl_add_current();
+				if (ai == 5) dl_sheet_open();
 				else if (ai == 4) watch_add_current();
 				else acct_do(ai);
 				return;
@@ -13413,7 +13771,8 @@ int main(int argc, char **argv)
 #ifndef PLAT_ANDROID
 		int pgot = profile_tick();
 		int ugot = users_pump();
-		int lgot = login_tick() | verify_tick() | pgot | ugot;
+		int bgot = batch_tick();
+		int lgot = login_tick() | verify_tick() | pgot | ugot | bgot;
 		if (g_pending_menu && state == ST_LIST) {
 			int pm = g_pending_menu; g_pending_menu = 0;
 			if (pm == 2) {
