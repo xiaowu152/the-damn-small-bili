@@ -477,3 +477,11 @@ Android 离线缓存与字幕：新增 SubCache（字幕列表/选中语言/正�
 EXE 852,184 B MD5 530a8645796d9a0409c41a279d38cc22
 Setup 519,185 B MD5 0bdc4bd538a107f88cf9038074da9dab
 APK 823,904 B MD5 cb2894a4aae8334ae21979f1f9d6fc7b
+
+
+=== gui-26 (2026-12-20) ===
+Windows CC 字幕对齐 Android：多轨字幕（最多 12 轨）循环切换 / 关闭，记住每个视频的语言选择（.subsel），字幕列表（.sublist）与正文（.sub.<lan>.json）落盘缓存，离线缓存视频直接读取本地字幕；播放器底栏新增「字幕」按钮并高亮当前启用状态；下载完成后在后台预取字幕（即使此前字幕关闭也会缓存默认轨）；删除缓存视频时同步清理对应字幕文件。
+Windows 与 Android 版本号同步 gui-26，重新构建并 SHA1+嵌套 SHA256 双签 xiaowu152。
+EXE 861,400 B MD5 2e2f25b337c3e912eca63fa98418803f
+Setup 523,258 B MD5 56b1b5a67a8285cea2ad10a88a432f85
+APK 823,904 B MD5 b7b9d32994dfecc54d2a1b15ef21066c

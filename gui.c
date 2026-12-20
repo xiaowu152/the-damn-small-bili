@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-25"
-#define APP_VER_W L"gui-25"
+#define APP_VER "gui-26"
+#define APP_VER_W L"gui-26"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -309,6 +309,13 @@ static void dl_add_current(void);
 static void dl_kick(void);
 static void draw_tasks(void);
 static void dl_tap(int sx, int sy);
+#ifdef PLAT_WIN
+static void sub_cycle(void);
+static void sub_prefetch(const char *bv, long long cid);
+static void sub_forget_from_mp4(const char *mp4);
+static void sub_label(char *out, size_t n);
+static int sub_on(void);
+#endif
 static void do_live_list(void);
 static void do_live_search(void);
 static void live_open(int idx);
@@ -5408,6 +5415,7 @@ static void cache_delete(int i)
 	if (i < 0 || i >= g_cache_n) return;
 #ifdef PLAT_WIN
 	DeleteFileA(g_cache[i].path);
+	sub_forget_from_mp4(g_cache[i].path);
 #else
 	remove(g_cache[i].path);
 #endif
@@ -5702,6 +5710,7 @@ static void cache_drop_path(const char *path)
 {
 	char sc[560];
 	DeleteFileA(path);
+	sub_forget_from_mp4(path);
 	cache_sidecar(path, sc, sizeof sc);
 	DeleteFileA(sc);
 }
@@ -5783,7 +5792,8 @@ static DWORD WINAPI dl_worker(LPVOID pv)
 	(void)pv;
 	for (;;) {
 		int i, pick = -1;
-		char url[4096], path[560], part[560], title[160];
+		char url[4096], path[560], part[560], title[160], p_bv[16] = { 0 };
+		long long p_cid = 0;
 		HINTERNET hi = NULL, hu = NULL;
 		FILE *f = NULL;
 		DWORD st = 0, sl = sizeof st, got = 0, last_tick, lastpost = 0;
@@ -5811,6 +5821,8 @@ static DWORD WINAPI dl_worker(LPVOID pv)
 			snprintf(path, sizeof path, "%s", t->path);
 			snprintf(part, sizeof part, "%s", t->part);
 			snprintf(title, sizeof title, "%s", t->title);
+			snprintf(p_bv, sizeof p_bv, "%s", t->bvid);
+			p_cid = t->cid;
 		}
 		dl_unlock();
 		if (pick < 0) { Sleep(120); continue; }
@@ -5917,6 +5929,7 @@ static DWORD WINAPI dl_worker(LPVOID pv)
 				}
 				dl_save_locked(); dl_unlock();
 				g_cache_dirty = 1;
+				sub_prefetch(p_bv, p_cid);
 			} else {
 				errcode = -(int)GetLastError();
 				dl_lock();
@@ -9252,6 +9265,15 @@ static void ply_overlay(PlyUi *u)
 	/* send danmaku primary pill */
 	fill(410, 758, 110, 32, PK);
 	text(410 + (110 - text_w(LX("发弹幕", "Send"), 1)) / 2, 766, LX("发弹幕", "Send"), 0xffffff, 1);
+	/* CC subtitle track pill */
+	{
+		char sl[100];
+		int son = sub_on(), sw;
+		sub_label(sl, sizeof sl);
+		sw = text_w(sl, 1);
+		fill(534, 758, 184, 32, son ? 0x4a2634 : PILL);
+		text(534 + (184 - sw) / 2, 766, sl, son ? PK : 0xb0b0bc, 1);
+	}
 	/* right: speed cycle & quality pills */
 	{
 		char sb[32];
@@ -9372,6 +9394,10 @@ static int ply_events(PlyUi *u)
 						dm_place(); dm_focus();
 					}
 					dirty = 1;
+				}
+				else if (x >= 534 && x < 718) {
+					sub_cycle();
+					u->show_t = now; dirty = 1;
 				}
 				else if (x >= 1160 && x < 1258) {
 					/* cycle common speeds */
@@ -9675,123 +9701,588 @@ static void dm_draw(double sec)
 }
 
 
-/* ---------------- CC subtitles (player/v2 subtitles -> json body) ---------------- */
-typedef struct { double from, to; char txt[180]; } SubLine;
+/* ---------------- CC subtitles (multi-track, offline cache) ---------------- */
+typedef struct { double from, to; char txt[240]; } SubLine;
+typedef struct { char lan[32]; char doc[64]; char url[700]; } SubTrack;
+#define SUB_MAX_TRACKS 12
 static SubLine *g_sub;
 static int g_sub_n;
-static DWORD WINAPI sub_thread(LPVOID pv)
+static SubTrack g_sub_tr[SUB_MAX_TRACKS];
+static int g_sub_trn;
+static int g_sub_cur = -1;
+static char g_sub_sel[32];
+static char g_sub_bv[24];
+static long long g_sub_cid;
+static volatile LONG g_sub_gen;
+static volatile LONG g_sub_cs;
+
+static void sub_lock(void)
 {
-	long long cid = (long long)(intptr_t)pv;
-	char url[256], u2[700];
-	char *js, *su;
-	size_t n = 0;
-	unsigned char *raw;
-	if (cid <= 0) return 0;
-	snprintf(url, sizeof url, "https://api.bilibili.com/x/player/v2?bvid=%s&cid=%lld", g_cur_bvid, cid);
+	int sp = 0;
+	while (InterlockedCompareExchange(&g_sub_cs, 1, 0) != 0) {
+		if (sp++ > 40) Sleep(1); else Sleep(0);
+	}
+}
+static void sub_unlock(void) { InterlockedExchange(&g_sub_cs, 0); }
+
+static void sub_sanitize_lan(const char *lan, char *out, size_t n)
+{
+	const unsigned char *p = (const unsigned char *)(lan ? lan : "");
+	size_t o = 0;
+	while (*p && o + 1 < n) {
+		unsigned char c = *p++;
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') out[o++] = (char)c;
+		else out[o++] = '_';
+	}
+	out[o] = 0;
+	if (!o) snprintf(out, n, "und");
+}
+static void sub_cache_path(const char *bv, long long cid, const char *tail, char *out, size_t n)
+{
+	snprintf(out, n, "%s\\%s_%lld%s", cache_dir(), bv ? bv : "", cid, tail);
+}
+static void sub_body_path(const char *bv, long long cid, const char *lan, char *out, size_t n)
+{
+	char safe[40], tail[96];
+	sub_sanitize_lan(lan, safe, sizeof safe);
+	snprintf(tail, sizeof tail, ".sub.%s.json", safe);
+	sub_cache_path(bv, cid, tail, out, n);
+}
+static char *sub_read_file(const char *path, size_t *outn)
+{
+	FILE *f = fopen(path, "rb");
+	long sz;
+	char *b;
+	if (!f) return NULL;
+	fseek(f, 0, SEEK_END); sz = ftell(f); fseek(f, 0, SEEK_SET);
+	if (sz <= 0 || sz > 8 * 1024 * 1024) { fclose(f); return NULL; }
+	b = (char *)malloc((size_t)sz + 1);
+	if (!b) { fclose(f); return NULL; }
+	if (fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); fclose(f); return NULL; }
+	fclose(f);
+	b[sz] = 0;
+	if (outn) *outn = (size_t)sz;
+	return b;
+}
+static void sub_write_file(const char *path, const void *data, size_t n)
+{
+	char tmp[640];
+	FILE *f;
+	snprintf(tmp, sizeof tmp, "%s.tmp", path);
+	f = fopen(tmp, "wb");
+	if (!f) return;
+	if (fwrite(data, 1, n, f) != n) { fclose(f); DeleteFileA(tmp); return; }
+	fclose(f);
+	MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
+}
+static int sub_load_meta(const char *bv, long long cid, SubTrack *out)
+{
+	char p[600], *txt, *line;
+	int n = 0;
+	sub_cache_path(bv, cid, ".sublist", p, sizeof p);
+	txt = sub_read_file(p, NULL);
+	if (!txt) return 0;
+	line = txt;
+	while (*line && n < SUB_MAX_TRACKS) {
+		char *e = strchr(line, '\n'), *t1, *t2;
+		size_t l;
+		if (e) *e = 0;
+		l = strlen(line);
+		while (l > 0 && line[l - 1] == '\r') line[--l] = 0;
+		t1 = strchr(line, '\t');
+		t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+		if (t1 && t2) {
+			SubTrack *tr;
+			*t1 = 0; *t2 = 0;
+			tr = &out[n];
+			memset(tr, 0, sizeof *tr);
+			snprintf(tr->lan, sizeof tr->lan, "%s", line);
+			snprintf(tr->doc, sizeof tr->doc, "%s", t1 + 1);
+			snprintf(tr->url, sizeof tr->url, "%s", t2 + 1);
+			if (tr->lan[0] && tr->url[0]) n++;
+		}
+		if (!e) break;
+		line = e + 1;
+	}
+	free(txt);
+	return n;
+}
+static void sub_save_meta(const char *bv, long long cid, SubTrack *tr, int n)
+{
+	char p[600];
+	FILE *f;
+	int i;
+	sub_cache_path(bv, cid, ".sublist", p, sizeof p);
+	f = fopen(p, "wb");
+	if (!f) return;
+	for (i = 0; i < n; i++) fprintf(f, "%s\t%s\t%s\n", tr[i].lan, tr[i].doc, tr[i].url);
+	fclose(f);
+}
+static void sub_clean_tsv(char *s)
+{
+	char *p;
+	if (!s) return;
+	for (p = s; *p; p++) if (*p == '\t' || *p == '\r' || *p == '\n') *p = ' ';
+}
+static int sub_parse_tracks(const char *js, SubTrack *out, int max)
+{
+	const char *p;
+	int n = 0;
+	if (!js) return 0;
+	p = strstr(js, "\"subtitles\":");
+	if (!p) return 0;
+	p = strchr(p, '[');
+	if (!p) return 0;
+	p++;
+	while (*p && *p != ']' && n < max) {
+		const char *st, *en;
+		char *ob, *lan, *doc, *url;
+		int l;
+		while (*p && *p != '{' && *p != ']') p++;
+		if (*p != '{') break;
+		st = p;
+		en = json_obj_end(st);
+		if (en <= st) break;
+		l = (int)(en - st);
+		ob = (char *)malloc((size_t)l + 1);
+		if (!ob) break;
+		memcpy(ob, st, (size_t)l); ob[l] = 0;
+		lan = jstr(ob, "lan", 0);
+		doc = jstr(ob, "lan_doc", 0);
+		url = jstr(ob, "subtitle_url", 0);
+		if (url && url[0]) {
+			SubTrack *tr = &out[n];
+			memset(tr, 0, sizeof *tr);
+			sub_clean_tsv(lan);
+			sub_clean_tsv(doc);
+			snprintf(tr->lan, sizeof tr->lan, "%s", lan ? lan : "und");
+			snprintf(tr->doc, sizeof tr->doc, "%s", (doc && doc[0]) ? doc : (lan ? lan : "Subtitle"));
+			if (url[0] == '/' && url[1] == '/') snprintf(tr->url, sizeof tr->url, "https:%s", url);
+			else snprintf(tr->url, sizeof tr->url, "%s", url);
+			n++;
+		}
+		free(lan); free(doc); free(url); free(ob);
+		p = en;
+		while (*p == ',' || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+	}
+	return n;
+}
+static SubLine *sub_parse_body(const char *raw, int *outn)
+{
+	SubLine *arr = NULL;
+	int cnt = 0, cap = 0;
+	const char *bd, *q;
+	if (outn) *outn = 0;
+	if (!raw) return NULL;
+	bd = strstr(raw, "\"body\":");
+	if (!bd) return NULL;
+	q = strchr(bd, '[');
+	if (!q) return NULL;
+	q++;
+	while (q && *q && *q != ']') {
+		const char *st, *en;
+		int l;
+		char *ob, *t;
+		while (*q && *q != '{' && *q != ']') q++;
+		if (*q != '{') break;
+		st = q;
+		en = json_obj_end(st);
+		if (en <= st) break;
+		l = (int)(en - st);
+		ob = (char *)malloc((size_t)l + 1);
+		if (!ob) break;
+		memcpy(ob, st, (size_t)l); ob[l] = 0;
+		t = jstr(ob, "content", 0);
+		if (t && t[0]) {
+			if (cnt == cap) {
+				int nc = cap ? cap * 2 : 64;
+				SubLine *na = (SubLine *)realloc(arr, sizeof(SubLine) * (size_t)nc);
+				if (!na) { free(t); free(ob); break; }
+				arr = na; cap = nc;
+			}
+			memset(&arr[cnt], 0, sizeof(SubLine));
+			arr[cnt].from = (double)jnum(ob, "from", 0);
+			arr[cnt].to = (double)jnum(ob, "to", 0);
+			snprintf(arr[cnt].txt, sizeof arr[cnt].txt, "%s", t);
+			cnt++;
+		}
+		free(t); free(ob);
+		q = en;
+		while (*q == ',' || *q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+	}
+	if (outn) *outn = cnt;
+	if (cnt == 0) { free(arr); return NULL; }
+	return arr;
+}
+static int sub_fetch_tracks(const char *bv, long long cid, SubTrack *out)
+{
+	char url[256], *js;
+	int n;
+	if (!bv || !bv[0] || cid <= 0) return 0;
+	snprintf(url, sizeof url, "https://api.bilibili.com/x/player/v2?bvid=%s&cid=%lld", bv, cid);
 	js = api_get(url);
 	if (!js) return 0;
-	su = jstr(js, "subtitle_url", 0);
+	n = sub_parse_tracks(js, out, SUB_MAX_TRACKS);
 	free(js);
-	if (!su || !su[0]) { free(su); return 0; }
-	if (su[0] == '/' && su[1] == '/') snprintf(u2, sizeof u2, "https:%s", su);
-	else snprintf(u2, sizeof u2, "%s", su);
-	free(su);
-	raw = win_http(u2, "Referer: https://www.bilibili.com/\r\n", &n);
+	return n;
+}
+static int sub_read_sel(const char *bv, long long cid, char *out, size_t n)
+{
+	char p[600], *raw;
+	size_t l;
+	out[0] = 0;
+	sub_cache_path(bv, cid, ".subsel", p, sizeof p);
+	raw = sub_read_file(p, NULL);
 	if (!raw) return 0;
 	{
-		const char *bd = strstr((char *)raw, "\"body\":");
-		if (bd) {
-			const char *q = strchr(bd, '[');
-			SubLine *arr = NULL; int cnt = 0, cap = 0;
-			if (q) q++;
-			while (q && *q && *q != ']') {
-				const char *st, *en; int l; char *ob, *t;
-				while (*q && *q != '{' && *q != ']') q++;
-				if (*q != '{') break;
-				st = q; en = json_obj_end(st); l = (int)(en - st);
-				ob = malloc((size_t)l + 1); memcpy(ob, st, (size_t)l); ob[l] = 0;
-				t = jstr(ob, "content", 0);
-				if (t && t[0]) {
-					if (cnt == cap) { cap = cap ? cap * 2 : 64; arr = realloc(arr, sizeof(SubLine) * (size_t)cap); }
-					memset(&arr[cnt], 0, sizeof(SubLine));
-					arr[cnt].from = (double)jnum(ob, "from", 0);
-					arr[cnt].to = (double)jnum(ob, "to", 0);
-					snprintf(arr[cnt].txt, sizeof arr[cnt].txt, "%s", t);
-					cnt++;
-				}
-				free(t); free(ob);
-				q = en;
-				while (*q == ',' || *q == ' ') q++;
-			}
-			if (cnt > 0) { if (g_sub) free(g_sub); g_sub = arr; g_sub_n = cnt; }
-			else free(arr);
-		}
+		char *p2 = raw;
+		while (*p2 == ' ' || *p2 == '\t' || *p2 == '\r' || *p2 == '\n') p2++;
+		snprintf(out, n, "%s", p2);
 	}
 	free(raw);
+	l = strlen(out);
+	while (l > 0 && (out[l - 1] == '\r' || out[l - 1] == '\n' || out[l - 1] == ' ' || out[l - 1] == '\t')) out[--l] = 0;
+	return out[0] != 0;
+}
+static void sub_write_sel(const char *bv, long long cid, const char *sel)
+{
+	char p[600];
+	if (!bv || !bv[0] || cid <= 0 || !sel || !sel[0]) return;
+	sub_cache_path(bv, cid, ".subsel", p, sizeof p);
+	sub_write_file(p, sel, strlen(sel));
+}
+static int sub_find_lan(SubTrack *tr, int n, const char *lan)
+{
+	int i;
+	if (!lan || !lan[0]) return -1;
+	for (i = 0; i < n; i++) if (!_stricmp(tr[i].lan, lan)) return i;
+	return -1;
+}
+static int sub_choose_track(SubTrack *tr, int n, const char *saved)
+{
+	static const char *const pref[] = {
+		"zh-CN", "zh-Hans", "ai-zh", "zh", "zh-Hant", "zh-TW", "zh-HK",
+		"zh-Hant-TW", "zh-Hant-HK", "ai-en", "en-US", "en", NULL
+	};
+	int i, k;
+	if (n <= 0) return -1;
+	if (saved && saved[0]) {
+		if (!_stricmp(saved, "off")) return -1;
+		i = sub_find_lan(tr, n, saved);
+		if (i >= 0) return i;
+	}
+	for (k = 0; pref[k]; k++) {
+		i = sub_find_lan(tr, n, pref[k]);
+		if (i >= 0) return i;
+	}
+	for (i = 0; i < n; i++) if (strstr(tr[i].lan, "zh") || strstr(tr[i].lan, "Chinese")) return i;
 	return 0;
+}
+static SubLine *sub_get_body(const char *bv, long long cid, const SubTrack *tr, int *outn)
+{
+	char bp[600];
+	char *raw;
+	size_t rn = 0;
+	SubLine *arr;
+	unsigned char *net;
+	if (outn) *outn = 0;
+	if (!tr) return NULL;
+	sub_body_path(bv, cid, tr->lan, bp, sizeof bp);
+	raw = sub_read_file(bp, &rn);
+	if (raw) {
+		arr = sub_parse_body(raw, outn);
+		free(raw);
+		if (arr && outn && *outn > 0) return arr;
+		free(arr);
+	}
+	if (!tr->url[0]) return NULL;
+	net = win_http(tr->url, "Referer: https://www.bilibili.com/\r\n", &rn);
+	if (!net) return NULL;
+	if (rn > 0) sub_write_file(bp, net, rn);
+	arr = sub_parse_body((char *)net, outn);
+	free(net);
+	return arr;
+}
+
+typedef struct {
+	char bv[20];
+	long long cid;
+	LONG gen;
+	int mode;          /* 0 = play load, 1 = prefetch, 2 = switch track */
+	char lan[32];
+} SubJob;
+
+static DWORD WINAPI sub_thread(LPVOID pv)
+{
+	SubJob *j = (SubJob *)pv;
+	SubTrack tr[SUB_MAX_TRACKS];
+	int trn = 0;
+
+	if (!j) return 0;
+	if (j->mode == 2) {
+		SubTrack one;
+		SubLine *arr;
+		int an = 0, found = 0, i;
+		sub_lock();
+		if (g_sub_gen == j->gen) {
+			for (i = 0; i < g_sub_trn; i++)
+				if (!strcmp(g_sub_tr[i].lan, j->lan)) { one = g_sub_tr[i]; found = 1; break; }
+		}
+		sub_unlock();
+		if (!found) { free(j); return 0; }
+		arr = sub_get_body(j->bv, j->cid, &one, &an);
+		sub_lock();
+		if (g_sub_gen == j->gen && g_sub_cur >= 0 && g_sub_cur < g_sub_trn &&
+		    !strcmp(g_sub_tr[g_sub_cur].lan, j->lan)) {
+			free(g_sub); g_sub = arr; g_sub_n = an; arr = NULL;
+		}
+		sub_unlock();
+		free(arr); free(j);
+		return 0;
+	}
+
+	trn = sub_load_meta(j->bv, j->cid, tr);
+	if (trn <= 0) {
+		SubTrack nt[SUB_MAX_TRACKS];
+		int nn = sub_fetch_tracks(j->bv, j->cid, nt);
+		if (nn > 0) {
+			trn = nn;
+			memcpy(tr, nt, sizeof(SubTrack) * (size_t)trn);
+			sub_save_meta(j->bv, j->cid, tr, trn);
+		}
+	}
+	{
+		char saved[32] = { 0 }, sel[32] = { 0 };
+		int cur, an = 0;
+		SubLine *arr = NULL;
+		sub_read_sel(j->bv, j->cid, saved, sizeof saved);
+		cur = sub_choose_track(tr, trn, saved[0] ? saved : NULL);
+		if (j->mode == 1 && cur < 0 && trn > 0) cur = sub_choose_track(tr, trn, NULL);
+		if (cur >= 0) snprintf(sel, sizeof sel, "%s", tr[cur].lan);
+		else if (saved[0] && !_stricmp(saved, "off")) snprintf(sel, sizeof sel, "off");
+
+		if (j->mode == 1) {
+			/* background prefetch for downloads: list + chosen/default track */
+			if (cur >= 0) {
+				arr = sub_get_body(j->bv, j->cid, &tr[cur], &an);
+				free(arr);
+			}
+			free(j);
+			return 0;
+		}
+
+		sub_lock();
+		if (g_sub_gen == j->gen) {
+			int i;
+			for (i = 0; i < trn; i++) g_sub_tr[i] = tr[i];
+			g_sub_trn = trn;
+			g_sub_cur = cur;
+			snprintf(g_sub_sel, sizeof g_sub_sel, "%s", sel);
+		}
+		sub_unlock();
+		if (sel[0]) sub_write_sel(j->bv, j->cid, sel);
+
+		if (cur >= 0) arr = sub_get_body(j->bv, j->cid, &tr[cur], &an);
+		sub_lock();
+		if (g_sub_gen == j->gen && g_sub_cur == cur) {
+			free(g_sub); g_sub = arr; g_sub_n = an; arr = NULL;
+		}
+		sub_unlock();
+		free(arr);
+	}
+	free(j);
+	return 0;
+}
+
+static void sub_prefetch(const char *bv, long long cid)
+{
+	SubJob *j;
+	HANDLE h;
+	if (!bv || !bv[0] || cid <= 0) return;
+	j = (SubJob *)calloc(1, sizeof(SubJob));
+	if (!j) return;
+	snprintf(j->bv, sizeof j->bv, "%s", bv);
+	j->cid = cid;
+	j->mode = 1;
+	h = CreateThread(NULL, 0, sub_thread, j, 0, NULL);
+	if (h) CloseHandle(h); else free(j);
 }
 static void sub_kick(const char *bv, long long cid)
 {
-	if (g_sub) { free(g_sub); g_sub = NULL; }
-	g_sub_n = 0;
+	SubJob *j;
+	HANDLE h;
+	LONG gen;
+	sub_lock();
+	free(g_sub); g_sub = NULL; g_sub_n = 0;
+	g_sub_trn = 0; g_sub_cur = -1; g_sub_sel[0] = 0;
+	snprintf(g_sub_bv, sizeof g_sub_bv, "%s", bv ? bv : "");
+	g_sub_cid = cid;
+	gen = InterlockedIncrement(&g_sub_gen);
+	sub_unlock();
 	if (!bv || !bv[0] || cid <= 0) return;
-	{
-		HANDLE h = CreateThread(NULL, 0, sub_thread, (LPVOID)(intptr_t)cid, 0, NULL);
-		if (h) CloseHandle(h);
+	j = (SubJob *)calloc(1, sizeof(SubJob));
+	if (!j) return;
+	snprintf(j->bv, sizeof j->bv, "%s", bv);
+	j->cid = cid;
+	j->gen = gen;
+	j->mode = 0;
+	h = CreateThread(NULL, 0, sub_thread, j, 0, NULL);
+	if (h) CloseHandle(h); else free(j);
+}
+static void sub_cycle(void)
+{
+	char bv[24] = { 0 }, lan[32] = { 0 };
+	long long cid;
+	LONG gen;
+	int nxt = -1, n;
+	SubJob *j;
+	HANDLE h;
+	sub_lock();
+	n = g_sub_trn;
+	if (n <= 0) {
+		sub_unlock();
+		snprintf(g_dm_toast, sizeof g_dm_toast, "%s", LX("这个视频没有字幕", "No subtitles for this video"));
+		g_dm_toast_t = GetTickCount64();
+		return;
 	}
+	if (g_sub_cur < 0) nxt = 0;
+	else if (g_sub_cur + 1 < n) nxt = g_sub_cur + 1;
+	else nxt = -1;
+	g_sub_cur = nxt;
+	if (nxt < 0) {
+		snprintf(g_sub_sel, sizeof g_sub_sel, "off");
+		free(g_sub); g_sub = NULL; g_sub_n = 0;
+	} else {
+		snprintf(g_sub_sel, sizeof g_sub_sel, "%s", g_sub_tr[nxt].lan);
+		snprintf(lan, sizeof lan, "%s", g_sub_sel);
+	}
+	snprintf(bv, sizeof bv, "%s", g_sub_bv);
+	cid = g_sub_cid;
+	gen = g_sub_gen;
+	sub_unlock();
+	sub_write_sel(bv, cid, nxt < 0 ? "off" : lan);
+	if (nxt < 0) return;
+	j = (SubJob *)calloc(1, sizeof(SubJob));
+	if (!j) return;
+	snprintf(j->bv, sizeof j->bv, "%s", bv);
+	j->cid = cid; j->gen = gen; j->mode = 2;
+	snprintf(j->lan, sizeof j->lan, "%s", lan);
+	h = CreateThread(NULL, 0, sub_thread, j, 0, NULL);
+	if (h) CloseHandle(h); else free(j);
+}
+static int sub_on(void)
+{
+	int v;
+	sub_lock();
+	v = (g_sub_cur >= 0 && g_sub_cur < g_sub_trn);
+	sub_unlock();
+	return v;
+}
+static void sub_label(char *out, size_t n)
+{
+	sub_lock();
+	if (g_sub_trn <= 0) {
+		snprintf(out, n, "%s", LX("字幕 无", "CC N/A"));
+	} else if (g_sub_cur < 0 || g_sub_cur >= g_sub_trn) {
+		snprintf(out, n, "%s", LX("字幕 关", "CC Off"));
+	} else {
+		char doc[64];
+		size_t l;
+		snprintf(doc, sizeof doc, "%s", g_sub_tr[g_sub_cur].doc[0] ? g_sub_tr[g_sub_cur].doc : g_sub_tr[g_sub_cur].lan);
+		l = strlen(doc);
+		if (l > 18) {
+			size_t cut = 18;
+			while (cut > 0 && ((unsigned char)doc[cut] & 0xC0) == 0x80) cut--;
+			doc[cut] = 0;
+		}
+		snprintf(out, n, LX("字幕 %s", "CC %s"), doc);
+	}
+	sub_unlock();
 }
 static void sub_draw(double sec)
 {
-	int i, hit = -1, st = 0, nl = 0, y0, li;
-	char buf[220], line[220];
-	int wl[4];
-	if (!g_sub || g_sub_n <= 0) return;
-	for (i = 0; i < g_sub_n; i++) {
-		if (sec >= g_sub[i].from && sec <= g_sub[i].to) { hit = i; break; }
-		if (g_sub[i].from > sec) break;
+	int i, hit = -1, have = 0;
+	char src[300];
+	sub_lock();
+	if (g_sub && g_sub_n > 0) {
+		for (i = 0; i < g_sub_n; i++) {
+			if (sec >= g_sub[i].from && sec <= g_sub[i].to) { hit = i; break; }
+			if (g_sub[i].from > sec) break;
+		}
+		if (hit >= 0) {
+			snprintf(src, sizeof src, "%s", g_sub[hit].txt);
+			have = 1;
+		}
 	}
-	if (hit < 0) return;
+	sub_unlock();
+	if (!have) return;
 	{
-		const char *q = g_sub[hit].txt;
-		int o = 0;
-		while (*q && o < 210) { if (*q == '\n' || *q == '\r') { buf[o++] = ' '; q++; } else buf[o++] = *q++; }
+		char buf[300], line[300], lines[4][300];
+		int o = 0, st = 0, nl = 0, li, len;
+		const char *q = src;
+		while (*q && o < (int)sizeof(buf) - 1) {
+			if (*q == '\n' || *q == '\r') { buf[o++] = ' '; q++; }
+			else buf[o++] = *q++;
+		}
 		buf[o] = 0;
-	}
-	while (st < (int)strlen(buf) && nl < 4) {
-		int len = (int)strlen(buf), best = 0, e = st;
-		while (e < len) {
-			int ne = e + 1;
-			while (ne < len && ((unsigned char)buf[ne] & 0xC0) == 0x80) ne++;
-			memcpy(line, buf + st, (size_t)(ne - st)); line[ne - st] = 0;
-			if (text_w(line, 1) > FBW - 48) break;
-			best = ne; e = ne;
+		len = (int)strlen(buf);
+		while (st < len && nl < 4) {
+			int best = 0, e = st;
+			while (e < len) {
+				int ne = e + 1, cp;
+				while (ne < len && ((unsigned char)buf[ne] & 0xC0) == 0x80) ne++;
+				cp = ne - st;
+				if (cp > (int)sizeof(line) - 1) cp = (int)sizeof(line) - 1;
+				memcpy(line, buf + st, (size_t)cp); line[cp] = 0;
+				if (text_w(line, 1) > FBW - 48) break;
+				best = ne; e = ne;
+			}
+			if (best <= st) best = len;
+			{
+				int cp = best - st;
+				if (cp > (int)sizeof(lines[0]) - 1) cp = (int)sizeof(lines[0]) - 1;
+				memcpy(lines[nl], buf + st, (size_t)cp);
+				lines[nl][cp] = 0;
+			}
+			nl++;
+			st = best;
+			while (st < len && buf[st] == ' ') st++;
 		}
-		if (best <= st) best = len;
-		memcpy(line, buf + st, (size_t)(best - st)); line[best - st] = 0;
-		wl[nl] = text_w(line, 1);
-		fill((FBW - wl[nl]) / 2 - 6, 0, wl[nl] + 12, 1, 0);
 		{
-			int w = wl[nl], xx = (FBW - w) / 2, yy = 630 - (nl + 1) * 22;
-			/* stash line text in a static array for the second pass */
-			(void)xx; (void)yy;
+			int y0 = 630 - nl * 22;
+			for (li = 0; li < nl; li++) {
+				int w = text_w(lines[li], 1);
+				fill((FBW - w) / 2 - 6, y0 + li * 22, w + 12, 21, 0x000000);
+				text((FBW - w) / 2, y0 + li * 22 + 2, lines[li], 0xffffff, 1);
+			}
 		}
-		/* draw now using y computed from total? draw at provisional slots then shift is complex; store */
-		{
-			static char lines[4][220];
-			memcpy(lines[nl], line, (size_t)(best - st + 1));
-		}
-		nl++;
-		st = best;
-		while (st < (int)strlen(buf) && buf[st] == ' ') st++;
 	}
-	{
-		static char lines[4][220];
-		y0 = 630 - nl * 22;
-		for (li = 0; li < nl; li++) {
-			int w = text_w(lines[li], 1);
-			fill((FBW - w) / 2 - 6, y0 + li * 22, w + 12, 21, 0x000000);
-			text((FBW - w) / 2, y0 + li * 22 + 2, lines[li], 0xffffff, 1);
-		}
+}
+static void sub_forget_from_mp4(const char *mp4)
+{
+	const char *fn;
+	char stem[180], p[660], full[720];
+	char *q;
+	WIN32_FIND_DATAA fd;
+	HANDLE h;
+	if (!mp4 || !mp4[0]) return;
+	fn = strrchr(mp4, '\\');
+	if (!fn) fn = strrchr(mp4, '/');
+	fn = fn ? fn + 1 : mp4;
+	snprintf(stem, sizeof stem, "%s", fn);
+	q = strstr(stem, "_q");
+	if (q) *q = 0;
+	if (!stem[0]) return;
+	snprintf(p, sizeof p, "%s\\%s.sublist", cache_dir(), stem); DeleteFileA(p);
+	snprintf(p, sizeof p, "%s\\%s.subsel", cache_dir(), stem); DeleteFileA(p);
+	snprintf(p, sizeof p, "%s\\%s.sub.*", cache_dir(), stem);
+	h = FindFirstFileA(p, &fd);
+	if (h != INVALID_HANDLE_VALUE) {
+		do {
+			snprintf(full, sizeof full, "%s\\%s", cache_dir(), fd.cFileName);
+			DeleteFileA(full);
+		} while (FindNextFileA(h, &fd));
+		FindClose(h);
 	}
 }
 static void ply_subs(double sec)

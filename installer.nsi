@@ -6,14 +6,14 @@ Unicode true
 
 !define APP_NAME "the-damn-small-bili"
 !define APP_DISPLAY "the-damn-small-bili（该死的小哔哩）"
-!define APP_VER "gui-25"
+!define APP_VER "gui-26"
 !define APP_EXE "the-damn-small-bili-win.exe"
 !define APP_PUB "xiaowu152"
 !define APP_URL "https://github.com/xiaowu152/the-damn-small-bili"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\the-damn-small-bili"
 
 Name "${APP_DISPLAY}"
-OutFile "the-damn-small-bili-setup-gui-25.exe"
+OutFile "the-damn-small-bili-setup-gui-26.exe"
 InstallDir "$PROGRAMFILES\the-damn-small-bili"
 InstallDirRegKey HKLM "Software\${APP_NAME}" "InstallDir"
 RequestExecutionLevel admin
@@ -22,7 +22,7 @@ SetCompressor /SOLID lzma
 Icon "app.ico"
 UninstallIcon "app.ico"
 
-VIProductVersion "0.0.25.0"
+VIProductVersion "0.0.26.0"
 VIAddVersionKey /LANG=2052 "ProductName" "${APP_DISPLAY}"
 VIAddVersionKey /LANG=2052 "FileDescription" "${APP_DISPLAY} 安装程序"
 VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VER}"
