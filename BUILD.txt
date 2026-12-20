@@ -493,3 +493,10 @@ Windows 与 Android 版本号同步 gui-27；Windows 重新构建并 SHA1+嵌套
 EXE 871,128 B MD5 a2678db9c0ae482ee1f08463b851077f SHA256 b2dba66df36ad73e30abbe3d8af5de95065a07bd1711451996bf8a6b719b117c
 Setup 527,415 B MD5 e03a0d719b7205d00f9aefa8cbad4b06 SHA256 1db79466d2855350544e7925e4d33846135a685c863355be0e18d0372e41c53e
 APK 828,000 B MD5 5d5345495d0b02d07f99da054a57406c SHA256 0551a3891f249d31d355f18131cc2fe29c13098423b548a840d283822152809c
+
+=== gui-28 (2026-12-20) ===
+修复 Windows 播放页单击唤出控制层/进度条菜单后，鼠标抬起被当成“点击空白处”立即隐藏的问题：新增 press_shown 状态，单击隐藏态只负责唤出控制层并保持显示（4 秒无操作后自动隐藏），第二次点击才操作按钮或点击空白隐藏；长按不再是唤出菜单的必要操作。
+Windows 与 Android 版本号同步 gui-28；Windows 双签 xiaowu152，APK 重编签名。
+EXE 871,128 B MD5 a3aa85121393026e0fd34f61967abb5e SHA256 5f28c4dc3a177ad74edc6b9e0c531d4412e3c40d0cbb49b29011d4c65db95a50
+Setup 527,465 B MD5 b0956ccb052b112b7fd3ab60f4427e0a SHA256 ce496fcfecdb30b4f1ed49db84c17590f92459c00ff610cbe15c93f62660c57e
+APK 828,000 B MD5 2ecea055cf84c4ab804d42e5537057ef SHA256 d845eea22247f4e90ec29dac5c6489e8ff21cc289837ff82008201a5158563a8

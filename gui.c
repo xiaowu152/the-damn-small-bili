@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-27"
-#define APP_VER_W L"gui-27"
+#define APP_VER "gui-28"
+#define APP_VER_W L"gui-28"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -9412,7 +9412,7 @@ static void aud_stop(void)
 }
 
 /* ---------------- player overlay (pause / seek / stop / quality) ---------------- */
-typedef struct { int paused, overlay, dragging, base_ok, want_stop, want_q, want_detail, seek_set, speed_changed, spdrag; double dragp; ULONGLONG show_t; LONGLONG cur, dur, seek_to; } PlyUi;
+typedef struct { int paused, overlay, dragging, base_ok, want_stop, want_q, want_detail, seek_set, speed_changed, spdrag, press_shown; double dragp; ULONGLONG show_t; LONGLONG cur, dur, seek_to; } PlyUi;
 
 static const char *qn_label(int q) { return q >= 80 ? "1080P" : (q >= 64 ? "720P" : (q >= 32 ? "480P" : "360P")); }
 
@@ -9619,7 +9619,8 @@ static int ply_events(PlyUi *u)
 	if (g_ply_dn) {
 		int just_shown = 0;
 		g_ply_dn = 0;
-		if (!u->overlay) { u->overlay = 1; u->show_t = now; just_shown = 1; dirty = 1; }
+		if (!u->overlay) { u->overlay = 1; u->show_t = now; u->press_shown = 1; just_shown = 1; dirty = 1; }
+		else u->press_shown = 0;
 		g_ply_mv = 0;
 		if (u->overlay && g_ply_dy >= 712 && g_ply_dy < 740 && g_ply_dx >= 20 && g_ply_dx <= FBW - 20 && !just_shown) {
 			u->dragging = 1;
@@ -9659,7 +9660,14 @@ static int ply_events(PlyUi *u)
 	if (g_ply_up) {
 		int x = g_ply_ux, y = g_ply_uy;
 		g_ply_up = 0;
-		if (g_dm_typing) {
+		if (u->press_shown) {
+			/* a single tap that only reveals the controls must keep them visible;
+			   don't treat its release as a background click that hides the overlay */
+			u->press_shown = 0;
+			u->show_t = now;
+			u->base_ok = 0;
+			dirty = 1;
+		} else if (g_dm_typing) {
 			if (x >= FBW - 140 && y >= 750) dm_submit();
 			dirty = 1;
 		} else if (u->spdrag) { u->spdrag = 0; u->show_t = now; dirty = 1; u->base_ok = 0; }
