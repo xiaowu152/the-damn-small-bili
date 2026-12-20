@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-34"
-#define APP_VER_W L"gui-34"
+#define APP_VER "gui-35"
+#define APP_VER_W L"gui-35"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -12778,9 +12778,60 @@ static void draw_play_status(void)
 
 #ifndef PLAT_ANDROID
 /* ---------------- online update from GitHub releases ---------------- */
-static char g_upd_tag[80], g_upd_name[140], g_upd_asset[160], g_upd_url[900], g_upd_when[48], g_upd_body[700], g_upd_msg[220];
+static char g_upd_tag[80], g_upd_name[140], g_upd_asset[160], g_upd_url[900], g_upd_when[48], g_upd_body[4096], g_upd_msg[220];
 static unsigned long long g_upd_size, g_upd_time;
 static int g_upd_ready;
+static int g_upd_scroll, g_upd_nlines;
+#define UPD_NOTES_Y 282
+#define UPD_NOTES_W 1380
+#define UPD_LINE_H 22
+
+static void upd_layout_notes(char lines[128][180], int maxw)
+{
+	const char *p = g_upd_body;
+	int nl = 0;
+	char cur[180];
+	int cl = 0, cx = 0;
+	g_upd_nlines = 0;
+	while (p && *p && nl < 128) {
+		const char *save;
+		char one[8]; int k = 0, w;
+		unsigned cp;
+		if (*p == '\r') { p++; continue; }
+		if (*p == '\n') {
+			cur[cl] = 0;
+			snprintf(lines[nl++], 180, "%s", cur);
+			cl = 0; cx = 0; p++;
+			continue;
+		}
+		save = p;
+		cp = u8next(&p);
+		(void)cp;
+		while (save < p && k < 7) one[k++] = *save++;
+		one[k] = 0;
+		w = text_w(one, 1);
+		if (cx + w > maxw && cl > 0) {
+			cur[cl] = 0;
+			snprintf(lines[nl++], 180, "%s", cur);
+			cl = 0; cx = 0;
+			p = save - k;
+			continue;
+		}
+		if (cl + k >= (int)sizeof(cur) - 1) {
+			cur[cl] = 0;
+			snprintf(lines[nl++], 180, "%s", cur);
+			cl = 0; cx = 0;
+		}
+		memcpy(cur + cl, one, (size_t)k); cl += k;
+		cx += w;
+	}
+	if (cl > 0 && nl < 128) {
+		cur[cl] = 0;
+		snprintf(lines[nl++], 180, "%s", cur);
+	}
+	if (nl == 0) { lines[0][0] = 0; nl = 1; }
+	g_upd_nlines = nl;
+}
 
 static long long up_days(int y, unsigned m, unsigned d)
 {
@@ -12882,6 +12933,7 @@ static void update_check(void)
 	unsigned char *raw;
 	g_upd_ready = 0; g_upd_tag[0] = g_upd_name[0] = g_upd_asset[0] = g_upd_url[0] = g_upd_body[0] = g_upd_msg[0] = 0;
 	g_upd_size = 0; g_upd_time = 0;
+	g_upd_scroll = 0; g_upd_nlines = 0;
 	show_loading(LX("正在检查 GitHub 更新...", "Checking GitHub update..."));
 	snprintf(url, sizeof url, "https://api.github.com/repos/xiaowu152/the-damn-small-bili/releases/latest?t=%lu", (unsigned long)time(NULL));
 	raw = win_http(url, "Accept: application/vnd.github+json\r\nUser-Agent: the-damn-small-bili\r\nCache-Control: no-cache\r\nPragma: no-cache\r\n", &n);
@@ -13016,13 +13068,27 @@ static void draw_update(void)
 		}
 		text(32, 198, LX("下载完成后自动替换当前 exe 并重启", "Download replaces the current exe after restart."), C_DIM, 1);
 		text(20, 256, LX("更新说明", "Release notes"), C_DIM, 1);
-		for (i = 0, y = 282; i < 6 && g_upd_body[0] && y < FBH - 170; i++) {
-			char ln[120]; int cut = (int)strlen(g_upd_body);
-			if (cut > 70) cut = 70;
-			while (cut > 0 && ((unsigned char)g_upd_body[cut] & 0xC0) == 0x80) cut--;
-			memcpy(ln, g_upd_body, (size_t)cut); ln[cut] = 0;
-			text_wrap(20, y, FBW - 40, ln, C_FG, 1, 2);
-			y += 38;
+		{
+			static char nl[128][180];
+			int vy0 = UPD_NOTES_Y, vy1 = FBH - 150, lh = UPD_LINE_H;
+			int maxl = (vy1 - vy0) / lh;
+			int totalh, maxsc, first, k;
+			upd_layout_notes(nl, FBW - 40);
+			totalh = g_upd_nlines * lh;
+			maxsc = totalh - (vy1 - vy0);
+			if (maxsc < 0) maxsc = 0;
+			if (g_upd_scroll > maxsc) g_upd_scroll = maxsc;
+			if (g_upd_scroll < 0) g_upd_scroll = 0;
+			first = g_upd_scroll / lh;
+			for (k = 0, y = vy0; k < maxl && first + k < g_upd_nlines; k++)
+				text(20, y + k * lh, nl[first + k], C_FG, 1);
+			if (g_upd_nlines > maxl) {
+				int track = vy1 - vy0;
+				int th = track * maxl / g_upd_nlines;
+				int tp = maxsc > 0 ? (track - th) * g_upd_scroll / maxsc : 0;
+				fill(FBW - 12, vy0, 4, track, C_CARD);
+				fill(FBW - 12, vy0 + tp, 4, th < 20 ? 20 : th, C_ACC);
+			}
 		}
 		fill(20, FBH - 142, FBW - 40, 52, C_ACC);
 		{
@@ -13827,6 +13893,17 @@ static void tap(int sx, int sy)
 
 static void ui_swipe(int dy)
 {
+#ifndef PLAT_ANDROID
+	if (state == ST_UPDATE) {
+		int viewh = (FBH - 150) - UPD_NOTES_Y;
+		int max = g_upd_nlines * UPD_LINE_H - viewh;
+		if (max < 0) max = 0;
+		g_upd_scroll -= dy;
+		if (g_upd_scroll < 0) g_upd_scroll = 0;
+		if (g_upd_scroll > max) g_upd_scroll = max;
+		return;
+	}
+#endif
 	if (state == ST_WATCH) {
 		int max = g_watch_totalH - (FBH - 78);
 		if (max < 0) max = 0;
