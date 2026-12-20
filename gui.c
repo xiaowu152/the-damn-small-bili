@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-29"
-#define APP_VER_W L"gui-29"
+#define APP_VER "gui-30"
+#define APP_VER_W L"gui-30"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -980,13 +980,18 @@ static void win_paint(HWND h)
 }
 
 static volatile int g_net_block;
+static volatile int g_resolve_cancel;
+static volatile int g_resolving;
 static int g_click_stop;
 static DWORD g_ui_tid;
 static int on_ui(void) { return g_ui_tid == 0 || GetCurrentThreadId() == g_ui_tid; }
 static void ui_pump(void);
 LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
-	if (g_net_block && (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_MOUSEWHEEL || m == WM_KEYDOWN || m == WM_CHAR)) return 0;
+	if (g_net_block) {
+		if (m == WM_KEYDOWN && wp == VK_ESCAPE && state == ST_PLAY) { g_resolve_cancel = 1; return 0; }
+		if (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_MOUSEWHEEL || m == WM_KEYDOWN || m == WM_CHAR) return 0;
+	}
 	switch (m) {
 	case WM_PAINT: win_paint(h); return 0;
 	case WM_ERASEBKGND: return 1;
@@ -1102,7 +1107,7 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 				if (wp == VK_ESCAPE) { g_spd_typing = 0; g_spd_buf[0] = 0; g_spd_redraw = 1; return 0; }
 				return 0;
 			}
-			if (wp == VK_ESCAPE) { g_win_stop = 1; return 0; }
+			if (wp == VK_ESCAPE) { if (g_resolving) g_resolve_cancel = 1; else g_win_stop = 1; return 0; }
 			if (wp == ' ') { g_pause_req = 1; return 0; }
 			if (wp == VK_LEFT) { g_seek_rel -= 10; return 0; }
 			if (wp == VK_RIGHT) { g_seek_rel += 10; return 0; }
@@ -1585,6 +1590,12 @@ static int g_http_last_err;
 static void wininet_to(HINTERNET h)
 {
 	DWORD t;
+	if (g_resolving) {
+		t = 2500; InternetSetOptionA(h, INTERNET_OPTION_CONNECT_TIMEOUT, &t, sizeof t);
+		t = 3500; InternetSetOptionA(h, INTERNET_OPTION_SEND_TIMEOUT, &t, sizeof t);
+		t = 4500; InternetSetOptionA(h, INTERNET_OPTION_RECEIVE_TIMEOUT, &t, sizeof t);
+		return;
+	}
 	t = 4500; InternetSetOptionA(h, INTERNET_OPTION_CONNECT_TIMEOUT, &t, sizeof t);
 	t = 9000; InternetSetOptionA(h, INTERNET_OPTION_SEND_TIMEOUT, &t, sizeof t);
 	t = 9000; InternetSetOptionA(h, INTERNET_OPTION_RECEIVE_TIMEOUT, &t, sizeof t);
@@ -1605,6 +1616,7 @@ static unsigned char *win_http_ua(const char *url, const char *extra_hdr, size_t
 	g_http_last_err = 0;
 	for (;;) {
 		ui_pump();
+		if (g_resolving && g_resolve_cancel) break;
 		if (!InternetReadFile(hu, tmp, (DWORD)sizeof(tmp), &got) || got == 0) break;
 		if (n + got + 1 > cap) { size_t nc = cap ? cap * 2 : 65536; while (nc < n + got + 1) nc *= 2; buf = realloc(buf, nc); if (!buf) break; cap = nc; }
 		memcpy(buf + n, tmp, got); n += got;
@@ -1612,6 +1624,7 @@ static unsigned char *win_http_ua(const char *url, const char *extra_hdr, size_t
 	InternetCloseHandle(hu);
 	InternetCloseHandle(hi);
 	{ if (on_ui()) g_net_block--; }
+	if (g_resolving && g_resolve_cancel) { free(buf); return NULL; }
 	if (!buf) return NULL;
 	buf[n] = 0;
 	if (outlen) *outlen = n;
@@ -6583,21 +6596,40 @@ static char *parse_play_json(char *play, char **aurl_out)
 static char *play_urls(const char *bvid, long long cid_want, char **aurl_out)
 {
 	char url[1024], params[512], sig[600], rid[33]; char *view, *play, *v; long long cid, wts;
+#ifdef PLAT_WIN
+	DWORD deadline;
+#endif
 
 	if (aurl_out) *aurl_out = NULL;
 	g_play_diag[0] = 0;
 	g_ply_actual_qn = 0;
+#ifdef PLAT_WIN
+	deadline = GetTickCount() + 14000;
+#define PLAY_ABORT() (g_resolve_cancel || (long)(GetTickCount() - deadline) > 0)
+#endif
 	if (cid_want > 0) { cid = cid_want; view = NULL; }
 	else {
 		/* pagelist is the lighter endpoint and is not behind the anti-crawl page */
+#ifdef PLAT_WIN
+		if (PLAY_ABORT()) { diag_add("cancelled", NULL); return NULL; }
+#endif
 		snprintf(url, sizeof(url), "https://api.bilibili.com/x/player/pagelist?bvid=%s", bvid);
 		view = api_get(url);
+#ifdef PLAT_WIN
+		if (PLAY_ABORT()) { free(view); diag_add("cancelled", NULL); return NULL; }
+#endif
 		cid = view ? jnum(view, "cid", 0) : -1;
 		if (cid <= 0) {
 			if (view) { diag_add("pagelist", view); free(view); }
 			view = NULL;
+#ifdef PLAT_WIN
+			if (PLAY_ABORT()) { diag_add("cancelled", NULL); return NULL; }
+#endif
 			snprintf(url, sizeof(url), "https://api.bilibili.com/x/web-interface/view?bvid=%s", bvid);
 			view = api_get(url);
+#ifdef PLAT_WIN
+			if (PLAY_ABORT()) { free(view); diag_add("cancelled", NULL); return NULL; }
+#endif
 			if (!view) { diag_add("view", NULL); return NULL; }
 			cid = jnum(view, "cid", 0);
 			if (cid <= 0) { diag_add("view", view); free(view); return NULL; }
@@ -6615,8 +6647,10 @@ static char *play_urls(const char *bvid, long long cid_want, char **aurl_out)
 	/* windows first: platform=html5 gives one progressive mp4 (durl) instead of
 	   fragmented-mp4 dash; old MF MPEG4 source can open progressive mp4 but
 	   stalls on fMP4 (observed: app hangs on MFCreateSourceReaderFromURL) */
+	if (PLAY_ABORT()) { free(view); diag_add("cancelled", NULL); return NULL; }
 	snprintf(url, sizeof(url), "https://api.bilibili.com/x/player/playurl?bvid=%s&cid=%lld&qn=%d&fnval=16&fnver=0&fourk=1&platform=html5&high_quality=1", bvid, cid, g_qn);
 	play = api_get(url); free(view); view = NULL;
+	if (PLAY_ABORT()) { if (play) free(play); diag_add("cancelled", NULL); return NULL; }
 	if (play) {
 		v = parse_play_json(play, aurl_out);
 		if (v) { free(play); g_play_diag[0] = 0; return v; }
@@ -6626,10 +6660,16 @@ static char *play_urls(const char *bvid, long long cid_want, char **aurl_out)
 #endif
 
 	/* 1: wbi signed call (normal) */
+#ifdef PLAT_WIN
+	if (PLAY_ABORT()) { free(view); diag_add("cancelled", NULL); return NULL; }
+#endif
 	snprintf(params, sizeof(params), "bvid=%s&cid=%lld&fnval=16&fnver=0&fourk=1&qn=%d&wts=%lld", bvid, cid, g_qn, wts);
 	snprintf(sig, sizeof(sig), "%s%s", params, g_wbi); md5hex(sig, rid);
 	snprintf(url, sizeof(url), "https://api.bilibili.com/x/player/wbi/playurl?%s&w_rid=%s", params, rid);
 	play = api_get(url); free(view); view = NULL;
+#ifdef PLAT_WIN
+	if (PLAY_ABORT()) { if (play) free(play); diag_add("cancelled", NULL); return NULL; }
+#endif
 	if (play) {
 		v = parse_play_json(play, aurl_out);
 		if (v) { free(play); g_play_diag[0] = 0; return v; }
@@ -6638,8 +6678,14 @@ static char *play_urls(const char *bvid, long long cid_want, char **aurl_out)
 	} else diag_add("wbi", NULL);
 
 	/* 2: unsigned legacy endpoint, android UA */
+#ifdef PLAT_WIN
+	if (PLAY_ABORT()) { diag_add("cancelled", NULL); return NULL; }
+#endif
 	snprintf(url, sizeof(url), "https://api.bilibili.com/x/player/playurl?bvid=%s&cid=%lld&fnval=16&fnver=0&fourk=1&qn=%d", bvid, cid, g_qn);
 	play = api_get(url);
+#ifdef PLAT_WIN
+	if (PLAY_ABORT()) { if (play) free(play); diag_add("cancelled", NULL); return NULL; }
+#endif
 	if (play) {
 		v = parse_play_json(play, aurl_out);
 		if (v) { free(play); g_play_diag[0] = 0; return v; }
@@ -6648,7 +6694,13 @@ static char *play_urls(const char *bvid, long long cid_want, char **aurl_out)
 	} else diag_add("plain", NULL);
 
 	/* 3: same, but PC chrome UA */
+#ifdef PLAT_WIN
+	if (PLAY_ABORT()) { diag_add("cancelled", NULL); return NULL; }
+#endif
 	play = api_get_ua(url, UA_D);
+#ifdef PLAT_WIN
+	if (PLAY_ABORT()) { if (play) free(play); diag_add("cancelled", NULL); return NULL; }
+#endif
 	if (play) {
 		v = parse_play_json(play, aurl_out);
 		if (v) { free(play); g_play_diag[0] = 0; return v; }
@@ -6656,7 +6708,8 @@ static char *play_urls(const char *bvid, long long cid_want, char **aurl_out)
 		free(play);
 	} else diag_add("plain-pc", NULL);
 
-	/* 4: html5 flavour -> durl mp4 */
+#ifndef PLAT_WIN
+	/* 4: html5 flavour -> durl mp4 (already tried first on windows) */
 	snprintf(url, sizeof(url), "https://api.bilibili.com/x/player/playurl?bvid=%s&cid=%lld&qn=%d&fnval=16&platform=html5&high_quality=1", bvid, cid, g_qn);
 	play = api_get(url);
 	if (play) {
@@ -6665,10 +6718,17 @@ static char *play_urls(const char *bvid, long long cid_want, char **aurl_out)
 		diag_add("html5", play);
 		free(play);
 	} else diag_add("html5", NULL);
+#endif
 
 	/* 5: old fnval=1 (flv/mp4 durl), PC UA */
+#ifdef PLAT_WIN
+	if (PLAY_ABORT()) { diag_add("cancelled", NULL); return NULL; }
+#endif
 	snprintf(url, sizeof(url), "https://api.bilibili.com/x/player/playurl?bvid=%s&cid=%lld&qn=16&fnval=1&fnver=0&fourk=1", bvid, cid);
 	play = api_get_ua(url, UA_D);
+#ifdef PLAT_WIN
+	if (PLAY_ABORT()) { if (play) free(play); diag_add("cancelled", NULL); return NULL; }
+#endif
 	if (play) {
 		v = parse_play_json(play, aurl_out);
 		if (v) { free(play); g_play_diag[0] = 0; return v; }
@@ -6676,7 +6736,55 @@ static char *play_urls(const char *bvid, long long cid_want, char **aurl_out)
 		free(play);
 	} else diag_add("fnval1-pc", NULL);
 	return NULL;
+#ifdef PLAT_WIN
+#undef PLAY_ABORT
+#endif
 }
+
+#ifdef PLAT_WIN
+typedef struct { char bvid[32]; long long cid; char *url, *aurl; volatile LONG done; } PlayUrlJob;
+static DWORD WINAPI play_urls_thread(LPVOID pv)
+{
+	PlayUrlJob *j = (PlayUrlJob *)pv;
+	j->url = play_urls(j->bvid, j->cid, &j->aurl);
+	InterlockedExchange(&j->done, 1);
+	return 0;
+}
+/* resolve on a worker so the window keeps painting/pumping; ESC cancels */
+static char *play_urls_ui(const char *bvid, long long cid, char **aurl_out)
+{
+	PlayUrlJob j;
+	HANDLE h;
+	MSG msg;
+	int oldblock;
+	memset(&j, 0, sizeof j);
+	snprintf(j.bvid, sizeof j.bvid, "%s", bvid);
+	j.cid = cid;
+	g_resolve_cancel = 0;
+	g_resolving = 1;
+	h = CreateThread(NULL, 0, play_urls_thread, &j, 0, NULL);
+	if (!h) { g_resolving = 0; g_resolve_cancel = 0; return play_urls(bvid, cid, aurl_out); }
+	oldblock = g_net_block;
+	g_net_block = 1;
+	while (!InterlockedCompareExchange(&j.done, 0, 0)) {
+		while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+		if (g_quit) g_resolve_cancel = 1;
+		Sleep(15);
+	}
+	g_net_block = oldblock;
+	WaitForSingleObject(h, 200);
+	CloseHandle(h);
+	g_resolving = 0;
+	if (g_resolve_cancel) {
+		if (j.url) free(j.url);
+		if (j.aurl) free(j.aurl);
+		if (aurl_out) *aurl_out = NULL;
+		return NULL;
+	}
+	if (aurl_out) *aurl_out = j.aurl;
+	return j.url;
+}
+#endif
 
 /* ---------------- ui state ---------------- */
 static int scroll_y;
@@ -8827,7 +8935,7 @@ static void px_serve(SOCKET c)
 	ses = WinHttpOpen(L"the-damn-small-bili", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 			NULL, NULL, 0);
 	if (!ses) { g_px_err = (int)GetLastError(); return; }
-	WinHttpSetTimeouts(ses, 8000, 8000, 10000, 30000);
+	WinHttpSetTimeouts(ses, 3000, 3000, 5000, 8000);
 	{
 		wchar_t wh[220], wp[2300], whdr[1400];
 		to_w(g_px_host, wh, 220);
@@ -12203,8 +12311,20 @@ static int play_item(Item *it)
 	{
 		long long cw = g_play_cid;
 		g_play_cid = 0;
+#ifdef PLAT_WIN
+		vurl = play_urls_ui(it->bvid, cw, &aurl);
+#else
 		vurl = play_urls(it->bvid, cw, &aurl);
+#endif
 	}
+#ifdef PLAT_WIN
+	if (g_resolve_cancel) {
+		g_resolve_cancel = 0;
+		state = g_play_back;
+		bak_present();
+		return 0;
+	}
+#endif
 #ifdef PLAT_WIN
 	dm_kick(g_cur_cid);
 	sub_kick(g_cur_bvid, g_cur_cid);
@@ -12228,6 +12348,9 @@ static int play_item(Item *it)
 		for (;;) {
 			snprintf(g_ply_title, sizeof(g_ply_title), "%s", it->title);
 			g_resume_ms = progress_get(g_cur_bvid, g_cur_cid, NULL);
+			fill(0, 0, FBW, FBH, 0x000000);
+			text(20, FBH / 2 - 20, TR(S_LOADING), C_DIM, 2);
+			bak_present();
 			mr = win_mf_play(vurl);
 			if (mr == 2) {
 				/* quality switched from the overlay: resolve again and replay */
@@ -12235,7 +12358,12 @@ static int play_item(Item *it)
 				fill(0, 0, FBW, FBH, 0x000000);
 				text(20, FBH / 2 - 20, TR(S_RESOLVE), C_DIM, 2);
 				bak_present();
+#ifdef PLAT_WIN
+				vurl = play_urls_ui(it->bvid, g_cur_cid, &aurl);
+				if (g_resolve_cancel) { g_resolve_cancel = 0; mr = -1; break; }
+#else
 				vurl = play_urls(it->bvid, g_cur_cid, &aurl);
+#endif
 				if (!vurl) { mr = -1; break; }
 				continue;
 			}

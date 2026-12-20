@@ -509,3 +509,11 @@ Windows 与 Android 版本号同步 gui-29；Windows SHA1+嵌套 SHA256 双签 x
 EXE 872,664 B MD5 cce143fd0dea99edb1a199d15f61cdbe SHA256 cff97f8fe58238dce713f903ce0aa1a0eca1695561f57700aa11061ffa22616c
 Setup 527,860 B MD5 22b16722c4def5c35dd65c693129f998 SHA256 6024a061bdf14420b6548cb19b01007669b15ed6d7c9a2e054f0fe295d6c5ee3
 APK 828,000 B MD5 6049366727ad2c3b7f6fccfb276f1a0d SHA256 e28df49e145f62115cd84a6783e6dcc6d15d5c70513f4502b762ac3307837c39
+
+=== gui-30 (2026-12-20) ===
+修复 gui-29 后观看视频卡在「正在解析线路」并导致窗口无响应的问题：播放解析从 UI 线程同步请求改为 Windows 后台线程 + UI 消息泵，解析期间窗口保持响应且可按 ESC 取消（解除解析阶段 g_net_block 吞掉 ESC 的问题），取消后回到原页面；play_urls 增加 14 秒总解析时限，解析期间连接/发送/读取超时收紧为 2.5s/3.5s/4.5s，去掉 Windows 上重复的 html5 线路请求，最多尝试 WBI/旧版/PC UA/fnval=1 等回退线路，读取循环检查取消标志。
+解析成功进入打开流阶段时界面改为「加载中...」；回环代理 WinHTTP 超时从 8/8/10/30 秒收紧为 3/3/5/8 秒，避免 DirectShow 打开卡流时长时间停在旧画面无响应。
+Windows 与 Android 版本号同步 gui-30；Windows SHA1+嵌套 SHA256 双签 xiaowu152，APK 重编签名。
+EXE 873,688 B MD5 ea729131d24289fa12d50547b4e7a699 SHA256 1a9ffa594a1137a0b2c167777d878b5110d1d1a2b40c7a8e898e2438740dbbb9
+Setup 528,551 B MD5 dbdaa279eb1a8abd74775332f9db86e1 SHA256 1720d5a5bb33360fbb1b9e2e7ff565a956a3153a999e5c83f4a8c177f46ed55e
+APK 828,000 B MD5 5a657f683c91373fad1b703c17b47668 SHA256 156a3d1cb47a140fa192e868996f0fe8c4d34e94cdd0442759e5422a2092f68a
