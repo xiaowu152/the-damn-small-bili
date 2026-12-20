@@ -7009,7 +7009,7 @@ static void draw_item(Item *it, int ry)
 			unsigned *d = (unsigned *)(FB + (size_t)(ry + 8 + sy) * FBLN) + 14;
 			const unsigned char *q = it->th + (size_t)sy * THW * 4;
 			for (sx = 0; sx < THW; sx++)
-				d[sx] = ((unsigned)q[sx * 4] << 16) | ((unsigned)q[sx * 4 + 1] << 8) | q[sx * 4 + 2];
+				d[sx] = (unsigned)q[sx * 4] | ((unsigned)q[sx * 4 + 1] << 8) | ((unsigned)q[sx * 4 + 2] << 16) | 0xff000000u;
 		}
 	} else fill(14, ry + 8, THW, THH, C_SEL);
 	if (it->dur[0]) {
