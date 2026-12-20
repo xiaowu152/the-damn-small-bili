@@ -12781,7 +12781,7 @@ static void draw_play_status(void)
 static char g_upd_tag[80], g_upd_name[140], g_upd_asset[160], g_upd_url[900], g_upd_when[48], g_upd_body[4096], g_upd_msg[220];
 static unsigned long long g_upd_size, g_upd_time;
 static int g_upd_ready;
-static int g_upd_scroll, g_upd_nlines;
+static int g_upd_scroll, g_upd_nlines, g_upd_test, g_upd_test_open;
 #define UPD_NOTES_Y 282
 #define UPD_NOTES_W 1380
 #define UPD_LINE_H 22
@@ -12793,6 +12793,11 @@ static void upd_layout_notes(char lines[128][180], int maxw)
 	char cur[180];
 	int cl = 0, cx = 0;
 	g_upd_nlines = 0;
+	if (g_upd_test && !g_upd_test_open) {
+		snprintf(lines[0], 180, "测试");
+		g_upd_nlines = 1;
+		return;
+	}
 	while (p && *p && nl < 128) {
 		const char *save;
 		char one[8]; int k = 0, w;
@@ -12933,7 +12938,7 @@ static void update_check(void)
 	unsigned char *raw;
 	g_upd_ready = 0; g_upd_tag[0] = g_upd_name[0] = g_upd_asset[0] = g_upd_url[0] = g_upd_body[0] = g_upd_msg[0] = 0;
 	g_upd_size = 0; g_upd_time = 0;
-	g_upd_scroll = 0; g_upd_nlines = 0;
+	g_upd_scroll = 0; g_upd_nlines = 0; g_upd_test = 0; g_upd_test_open = 0;
 	show_loading(LX("正在检查 GitHub 更新...", "Checking GitHub update..."));
 	snprintf(url, sizeof url, "https://api.github.com/repos/xiaowu152/the-damn-small-bili/releases/latest?t=%lu", (unsigned long)time(NULL));
 	raw = win_http(url, "Accept: application/vnd.github+json\r\nUser-Agent: the-damn-small-bili\r\nCache-Control: no-cache\r\nPragma: no-cache\r\n", &n);
@@ -12953,7 +12958,15 @@ static void update_check(void)
 	{
 		char *t = jstr(js, "tag_name", 0); if (t) { snprintf(g_upd_tag, sizeof g_upd_tag, "%s", t); free(t); }
 		t = jstr(js, "name", 0); if (t) { snprintf(g_upd_name, sizeof g_upd_name, "%s", t); free(t); }
-		t = jstr(js, "body", 0); if (t) { snprintf(g_upd_body, sizeof g_upd_body, "%s", t); free(t); }
+		t = jstr(js, "body", 0);
+		if (t) {
+			const char *q = t;
+			snprintf(g_upd_body, sizeof g_upd_body, "%s", t);
+			if (!strncmp(q, "\xEF\xBB\xBF", 3)) q += 3;
+			while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+			g_upd_test = !strncmp(q, "\xE6\xB5\x8B\xE8\xAF\x95", 6); /* starts with 测试 */
+			free(t);
+		}
 		t = jstr(js, "published_at", 0); if (t) { g_upd_time = up_iso_epoch(t); snprintf(g_upd_when, sizeof g_upd_when, "%.16s", t); free(t); }
 	}
 	/* pick a Windows executable asset; ignore non-exe assets (source zip, linux bins, etc.) */
@@ -13081,7 +13094,7 @@ static void draw_update(void)
 			if (g_upd_scroll < 0) g_upd_scroll = 0;
 			first = g_upd_scroll / lh;
 			for (k = 0, y = vy0; k < maxl && first + k < g_upd_nlines; k++)
-				text(20, y + k * lh, nl[first + k], C_FG, 1);
+				text(g_upd_test && !g_upd_test_open ? (FBW - text_w("测试", 2)) / 2 : 20, y + k * lh, nl[first + k], C_FG, g_upd_test && !g_upd_test_open ? 2 : 1);
 			if (g_upd_nlines > maxl) {
 				int track = vy1 - vy0;
 				int th = track * maxl / g_upd_nlines;
@@ -13232,6 +13245,11 @@ static int update_tap(int sx, int sy)
 {
 	if (sy < 44 && sx < 60) { state = g_upd_back; return 1; }
 	if (g_upd_ready) {
+		if (g_upd_test && sy >= UPD_NOTES_Y && sy < FBH - 150) {
+			g_upd_test_open = !g_upd_test_open;
+			g_upd_scroll = 0;
+			return 1;
+		}
 		if (sy >= FBH - 142 && sy < FBH - 90) { update_apply(); return 1; }
 		if (sy >= FBH - 78 && sy < FBH - 32) { state = g_upd_back; return 1; }
 	} else {
