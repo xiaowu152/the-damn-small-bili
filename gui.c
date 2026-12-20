@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-24"
-#define APP_VER_W L"gui-24"
+#define APP_VER "gui-25"
+#define APP_VER_W L"gui-25"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,6 +76,7 @@
 #include <android_native_app_glue.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <dirent.h>
 #define POPEN popen
 #define PCLOSE pclose
 #define CURL "curl"
@@ -1650,7 +1651,7 @@ static unsigned char *win_http_post(const char *url, const char *body, const cha
 /* jni bridge: Java side (BiliActivity.httpGet) does HttpURLConnection */
 static JavaVM *g_vm;
 static jobject g_act;
-static jmethodID g_m_http, g_m_post, g_m_play, g_m_playlive, g_m_stop, g_m_size, g_m_set, g_m_playlocal;
+static jmethodID g_m_http, g_m_post, g_m_play, g_m_playlive, g_m_stop, g_m_size, g_m_set, g_m_playlocal, g_m_filesdir;
 
 static void *rv_thread(void *arg)
 {
@@ -1926,6 +1927,11 @@ JNIEXPORT jlong JNICALL Java_org_damnsmall_bili_BiliActivity_nativeCid(JNIEnv *e
 {
 	(void)env; (void)cls;
 	return (jlong)g_cur_cid;
+}
+JNIEXPORT jstring JNICALL Java_org_damnsmall_bili_BiliActivity_nativeTitle(JNIEnv *env, jclass cls)
+{
+	(void)cls;
+	return (*env)->NewStringUTF(env, rv_title);
 }
 
 JNIEXPORT void JNICALL Java_org_damnsmall_bili_BiliActivity_nativePlayError(JNIEnv *env, jclass cls, jint token, jstring jmsg)
@@ -5438,9 +5444,15 @@ static void cache_scan(void)
 			FindClose(h);
 		}
 	}
-#elif !defined(PLAT_ANDROID)
+#else
 	{
-		DIR *dp = opendir(cache_dir());
+		char base[420];
+#ifdef PLAT_ANDROID
+		if (!getcwd(base, sizeof base)) snprintf(base, sizeof base, "%s", cache_dir());
+#else
+		snprintf(base, sizeof base, "%s", cache_dir());
+#endif
+		DIR *dp = opendir(base);
 		struct dirent *de;
 		if (dp) {
 			while ((de = readdir(dp)) && g_cache_n < MAXCACHE) {
@@ -5449,8 +5461,9 @@ static void cache_scan(void)
 				CacheEnt *c;
 				char full[540];
 				if (l < 5 || strcmp(de->d_name + l - 4, ".mp4")) continue;
-				snprintf(full, sizeof full, "%s/%s", cache_dir(), de->d_name);
-				if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+				if (strstr(de->d_name, ".tmp") || strstr(de->d_name, ".part")) continue;
+				snprintf(full, sizeof full, "%s/%s", base, de->d_name);
+				if (stat(full, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 50000) continue;
 				c = &g_cache[g_cache_n++];
 				memset(c, 0, sizeof *c);
 				snprintf(c->name, sizeof c->name, "%s", de->d_name);
@@ -13035,14 +13048,21 @@ void android_main(struct android_app *app)
 	g_m_playlocal = (*env)->GetMethodID(env, cls, "playLocal", "(Ljava/lang/String;Ljava/lang/String;JI)V");
 	g_m_size = (*env)->GetMethodID(env, cls, "getWindowSize", "()[I");
 	g_m_set = (*env)->GetMethodID(env, cls, "showSettings", "()V");
+	g_m_filesdir = (*env)->GetMethodID(env, cls, "filesDirPath", "()Ljava/lang/String;");
 	if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 
 	if (font_load_embedded() != 0) return;
 	set_surface((unsigned char *)calloc((size_t)480 * 800 * 4, 1), 480, 800);
 	{
-		const char *dd = "/data/data/org.damnsmall.bili/files";
+		const char *dd = NULL;
+		jstring jd = g_m_filesdir ? (jstring)(*env)->CallObjectMethod(env, g_act, g_m_filesdir) : NULL;
+		if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); jd = NULL; }
+		if (jd) dd = (*env)->GetStringUTFChars(env, jd, NULL);
+		if (!dd) dd = "/data/data/org.damnsmall.bili/files";
 		mkdir(dd, 0700);
 		if (chdir(dd) == 0) setenv("HOME", dd, 1);
+		if (jd && dd) (*env)->ReleaseStringUTFChars(env, jd, dd);
+		if (jd) (*env)->DeleteLocalRef(env, jd);
 	}
 
 	boot_api();

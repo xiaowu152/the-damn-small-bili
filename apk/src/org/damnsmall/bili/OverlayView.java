@@ -11,6 +11,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.zip.Inflater;
 
 /**
@@ -29,6 +30,10 @@ public class OverlayView extends View {
     private volatile boolean dmOn = true, subOn = true;
     private volatile long gen = 0;
     private volatile int loading = 0;
+    private volatile List<SubCache.Track> tracks = new ArrayList<SubCache.Track>();
+    private volatile int trackIdx = -1;
+    private volatile String curBv = "";
+    private volatile long curCid = 0;
     private float s = 1f, fs = 1f;
     private int W, H;
     private boolean collecting;
@@ -50,7 +55,63 @@ public class OverlayView extends View {
         gen++;
         dms = new ArrayList<Dm>();
         subs = new ArrayList<Sub>();
+        tracks = new ArrayList<SubCache.Track>();
+        trackIdx = -1;
         invalidate();
+    }
+
+    public boolean hasSubs() {
+        List<SubCache.Track> ls = tracks;
+        return ls != null && !ls.isEmpty();
+    }
+    public String subLabel() {
+        if (!subOn) return "字幕关";
+        return "字幕";
+    }
+
+    /** Controls 的“字幕”按钮：关 -> 轨道1 -> 轨道2 ... -> 关 */
+    public synchronized void cycleSubtitle() {
+        List<SubCache.Track> ls = tracks;
+        if (ls == null || ls.isEmpty()) {
+            subOn = !subOn;
+            invalidate();
+            return;
+        }
+        if (!subOn) {
+            subOn = true;
+            if (trackIdx < 0 || trackIdx >= ls.size()) trackIdx = 0;
+        } else if (trackIdx + 1 < ls.size()) {
+            trackIdx++;
+        } else {
+            subOn = false;
+        }
+        if (subOn) loadTrack(trackIdx);
+        invalidate();
+    }
+
+    private void loadTrack(final int idx) {
+        final List<SubCache.Track> ls = tracks;
+        if (ls == null || idx < 0 || idx >= ls.size()) return;
+        final SubCache.Track t = ls.get(idx);
+        final long my = gen;
+        SubCache.setSelected(act, curBv, curCid, t.lan);
+        String body = SubCache.loadBody(act, curBv, curCid, t.lan);
+        if (body != null) {
+            parseSub(body);
+            postInvalidate();
+            return;
+        }
+        Thread th = new Thread(new Runnable() {
+            public void run() {
+                String b = SubCache.fetchBody(act, curBv, curCid, t);
+                if (b != null && my == gen) {
+                    parseSub(b);
+                    postInvalidate();
+                }
+            }
+        });
+        th.setDaemon(true);
+        th.start();
     }
 
     private static String unesc(String x) {
@@ -60,10 +121,28 @@ public class OverlayView extends View {
     public void load(final String bvid, final long cid) {
         clear();
         if (cid <= 0 && (bvid == null || bvid.length() == 0)) return;
+        curBv = bvid == null ? "" : bvid;
+        curCid = cid;
         final long my = gen;
         loading = 1;
         Thread th = new Thread(new Runnable() {
             public void run() {
+                /* 1. cached subtitle list/body first: works offline for cached videos */
+                try {
+                    List<SubCache.Track> cached = SubCache.loadList(act, curBv, curCid);
+                    if (!cached.isEmpty() && my == gen) {
+                        tracks = cached;
+                        String sel = SubCache.getSelected(act, curBv, curCid);
+                        int idx = SubCache.choose(cached, sel);
+                        trackIdx = idx;
+                        if (idx >= 0) {
+                            String body = SubCache.loadBody(act, curBv, curCid, cached.get(idx).lan);
+                            if (body != null && my == gen) parseSub(body);
+                        }
+                        postInvalidate();
+                    }
+                } catch (Throwable t) { }
+
                 String hdr = "Referer: https://www.bilibili.com/\r\n";
                 if (cid > 0) {
                     try {
@@ -87,21 +166,20 @@ public class OverlayView extends View {
                         }
                     } catch (Throwable t) { }
                 }
+                /* 2. online refresh: save subtitle list + selected track for offline cache */
                 try {
-                    String ck = act.getCookie();
-                    String h2 = hdr + (ck.length() > 0 ? "Cookie: " + ck + "\r\n" : "");
-                    String js = act.httpGetStr("https://api.bilibili.com/x/player/v2?bvid=" + bvid + "&cid=" + cid, h2);
-                    if (js != null) {
-                        JSONObject o = new JSONObject(js);
-                        JSONArray arr = o.optJSONObject("data").optJSONObject("subtitle").optJSONArray("subtitles");
-                        if (arr != null && arr.length() > 0) {
-                            String su = arr.getJSONObject(0).optString("subtitle_url", "");
-                            if (su.length() > 0) {
-                                if (su.startsWith("//")) su = "https:" + su;
-                                String sj = act.httpGetStr(su, hdr);
-                                if (sj != null && my == gen) parseSub(sj);
-                            }
+                    List<SubCache.Track> fresh = SubCache.fetchList(act, curBv, curCid);
+                    if (fresh != null && !fresh.isEmpty() && my == gen) {
+                        tracks = fresh;
+                        String sel = SubCache.getSelected(act, curBv, curCid);
+                        int idx = SubCache.choose(fresh, sel);
+                        trackIdx = idx;
+                        if (idx >= 0) {
+                            if (sel.length() == 0) SubCache.setSelected(act, curBv, curCid, fresh.get(idx).lan);
+                            String body = SubCache.fetchBody(act, curBv, curCid, fresh.get(idx));
+                            if (body != null && my == gen) parseSub(body);
                         }
+                        postInvalidate();
                     }
                 } catch (Throwable t) { }
                 loading = 0;
@@ -188,21 +266,47 @@ public class OverlayView extends View {
                 Sub sb = list.get(i);
                 if (sb.from > sec) break;
                 if (sec >= sb.from && sec <= sb.to) {
-                    String t = sb.txt;
-                    float tw = PxFont.width(t, fs);
-                    float maxw = W - d(24);
-                    int lines = (int) Math.ceil(tw / maxw);
-                    if (lines < 1) lines = 1;
-                    if (lines > 3) lines = 3;
-                    float ly = H - d(160) - (lines - 1) * d(20);
-                    c.drawRect(d(8), ly - d(4), W - d(8), ly + lines * d(20) + d(2), pColor(0x99000000));
-                    PxFont.drawClipped(c, d(14), ly, t, 0xFFFFFFFF, fs, maxw);
+                    drawSubtitle(c, sb.txt);
                     break;
                 }
             }
         }
         if (playing && ((dmOn && dms.size() > 0) || (subOn && subs.size() > 0) || loading == 1)) {
             postInvalidateDelayed(50);
+        }
+    }
+
+    private void drawSubtitle(Canvas c, String t) {
+        if (t == null || t.length() == 0) return;
+        float maxw = W - d(28);
+        if (maxw < 16) return;
+        ArrayList<String> lines = new ArrayList<String>();
+        String rest = t.replace('\n', ' ').replace('\r', ' ');
+        while (rest.length() > 0 && lines.size() < 3) {
+            float w = 0;
+            int i = 0;
+            while (i < rest.length()) {
+                char ch = rest.charAt(i);
+                float a = PxFont.adv(ch, fs);
+                if (w + a > maxw && i > 0) break;
+                w += a;
+                i++;
+            }
+            if (i == 0) i = 1;
+            lines.add(rest.substring(0, i));
+            rest = rest.substring(i);
+        }
+        int n = lines.size();
+        if (n == 0) return;
+        float lh = d(20);
+        float ly = H - d(160) - (n - 1) * lh;
+        c.drawRect(d(8), ly - d(4), W - d(8), ly + n * lh + d(1), pColor(0x99000000));
+        for (int k = 0; k < n; k++) {
+            String ln = lines.get(k);
+            float tw = PxFont.width(ln, fs);
+            float lx = (W - tw) / 2f;
+            if (lx < d(10)) lx = d(10);
+            PxFont.draw(c, lx, ly + k * lh, ln, 0xFFFFFFFF, fs);
         }
     }
 

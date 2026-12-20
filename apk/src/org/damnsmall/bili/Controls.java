@@ -32,7 +32,7 @@ public class Controls extends View {
 
     private final RectF rBack = new RectF(), rPause = new RectF(), rStop = new RectF(),
             rSheet = new RectF(), rClose = new RectF(), rRail = new RectF(),
-            rSpeed = new RectF(), rVdn = new RectF(), rVup = new RectF();
+            rSpeed = new RectF(), rVdn = new RectF(), rVup = new RectF(), rSub = new RectF();
     private final Paint p = new Paint();
 
     private float downX, downY;
@@ -82,11 +82,13 @@ public class Controls extends View {
         rVdn.set(rVup.left - d(4) - d(44), d(8), rVup.left - d(4), d(8) + d(38));
         rSpeed.set(rVdn.left - d(4) - d(88), d(8), rVdn.left - d(4), d(8) + d(38));
         float y0 = H - d(126);
-        float bw = (W - d(24) - 2 * d(10)) / 3f;
+        float gap = d(8);
+        float bw = (W - d(24) - 3 * gap) / 4f;
         float by = y0 + d(56), bh = d(52);
         rPause.set(d(12), by, d(12) + bw, by + bh);
-        rStop.set(rPause.right + d(10), by, rPause.right + d(10) + bw, by + bh);
-        rSheet.set(rStop.right + d(10), by, W - d(12), by + bh);
+        rStop.set(rPause.right + gap, by, rPause.right + gap + bw, by + bh);
+        rSub.set(rStop.right + gap, by, rStop.right + gap + bw, by + bh);
+        rSheet.set(rSub.right + gap, by, W - d(12), by + bh);
         rClose.set(W - d(12) - d(66), d(60), W - d(12), d(60) + d(38));
     }
 
@@ -157,6 +159,7 @@ public class Controls extends View {
         rRail.set(px0, py - d(9), px1, py + d(10));
         button(c, rPause, act.isPaused() ? Lang.s(Lang.PLAY) : Lang.s(Lang.PAUSE), false);
         button(c, rStop, Lang.s(Lang.STOP), false);
+        button(c, rSub, act.subLabel(), act.subOn());
         int n = parts() == null ? 0 : parts().size();
         button(c, rSheet, n > 1 ? (Lang.s(Lang.PARTS) + "(" + n + ")") : Lang.s(Lang.PARTS), false);
 
@@ -302,6 +305,7 @@ public class Controls extends View {
         if (rVup.contains(x, y)) { act.volStep(1); invalidate(); return; }
         if (rBack.contains(x, y) || rStop.contains(x, y)) { act.hostStop(); return; }
         if (rPause.contains(x, y)) { act.togglePause(); invalidate(); return; }
+        if (!live && rSub.contains(x, y)) { act.cycleSubtitle(); invalidate(); return; }
         if (!live && rSheet.contains(x, y)) {
             mode = SHEET;
             scroll = 0;

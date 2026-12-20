@@ -6,8 +6,12 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
+import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -61,6 +65,7 @@ public class BiliActivity extends NativeActivity {
     private static native void nativeStopPlayback();
     private static native String nativeBvid();
     private static native long nativeCid();
+    private static native String nativeTitle();
     private static native void nativeSetLang(int lang);
     private static native void nativeSetCookie(String cookie);
     private static native String nativeGetUname();
@@ -98,6 +103,7 @@ public class BiliActivity extends NativeActivity {
     volatile OverlayView mOverlay;
     volatile String mPlayBv = "";
     volatile String mTitle = "";
+    private static final Set<String> CACHE_ACTIVE = Collections.synchronizedSet(new HashSet<String>());
     volatile long mCid;
     volatile ArrayList<Part> parts;
     private String mPartsBv = "";
@@ -262,6 +268,13 @@ public class BiliActivity extends NativeActivity {
         applyParams(mAudio);
         return mSpeed;
     }
+
+    public void cycleSubtitle() {
+        if (mOverlay != null) mOverlay.cycleSubtitle();
+        if (mControls != null) mControls.invalidate();
+    }
+    public String subLabel() { return mOverlay == null ? "字幕" : mOverlay.subLabel(); }
+    public boolean subOn() { return mOverlay != null && mOverlay.hasSubs() && mOverlay.subOn(); }
     public void volStep(int dir) {
         mVol = Math.max(0f, Math.min(1f, mVol + dir * 0.1f));
         try { if (mPlayer != null) mPlayer.setVolume(mVol, mVol); } catch (Throwable t) { }
@@ -411,6 +424,10 @@ public class BiliActivity extends NativeActivity {
         return b.toString();
     }
 
+    public String filesDirPath() {
+        try { return getFilesDir().getAbsolutePath(); } catch (Throwable t) { return "."; }
+    }
+
     public int[] getWindowSize() {
         View d = getWindow().getDecorView();
         int w = d.getWidth(), h = d.getHeight();
@@ -526,30 +543,102 @@ public class BiliActivity extends NativeActivity {
         playVideo(uri, "", "", token);
     }
 
-    /* ---- offline cache: download video+audio tracks, mux to mp4, save title ---- */
+    private static final long CACHE_MAX_BYTES = 512L * 1024 * 1024;
+    private static final int CACHE_MAX_FILES = 20;
+
+    /** keep the cache from filling the phone: newest first, cap 20 videos / 512 MB */
+    private void pruneCache(String dir, String keepBase) {
+        try {
+            File d = new File(dir);
+            File[] all = d.listFiles();
+            if (all == null) return;
+            ArrayList<File> mp4s = new ArrayList<File>();
+            for (int i = 0; i < all.length; i++) {
+                String nm = all[i].getName();
+                if (all[i].isFile() && nm.endsWith(".mp4")) mp4s.add(all[i]);
+            }
+            for (int i = 0; i < mp4s.size(); i++) {
+                int best = i;
+                for (int j = i + 1; j < mp4s.size(); j++)
+                    if (mp4s.get(j).lastModified() > mp4s.get(best).lastModified()) best = j;
+                File tmp = mp4s.get(i); mp4s.set(i, mp4s.get(best)); mp4s.set(best, tmp);
+            }
+            long total = 0;
+            int kept = 0;
+            for (int i = 0; i < mp4s.size(); i++) {
+                File f = mp4s.get(i);
+                String nm = f.getName();
+                String base = nm.substring(0, nm.length() - 4);
+                boolean keep = nm.startsWith(keepBase) || (kept < CACHE_MAX_FILES && total + f.length() <= CACHE_MAX_BYTES);
+                if (keep) {
+                    total += f.length();
+                    kept++;
+                    continue;
+                }
+                f.delete();
+                new File(d, base + ".txt").delete();
+                String core = base;
+                int q = core.lastIndexOf("_q");
+                if (q > 0) core = core.substring(0, q);
+                File[] rest = d.listFiles();
+                if (rest != null) {
+                    String p1 = base + ".";
+                    String p2 = core + ".sub";
+                    for (int k = 0; k < rest.length; k++) {
+                        String rn = rest[k].getName();
+                        if (rn.startsWith(p1) || rn.startsWith(p2)) rest[k].delete();
+                    }
+                }
+            }
+        } catch (Throwable t) { }
+    }
+
+    /* ---- offline cache: resumable video+audio download, mux to mp4, save title + subtitles ---- */
     private void cacheInBackground(final String bv, final long cid, final String title,
                                    final String vurl, final String aurl, final String headers) {
         if (bv == null || bv.length() == 0 || cid <= 0 || vurl == null) return;
+        final String dir = getFilesDir().getAbsolutePath();
+        final String base = bv + "_" + cid + "_q64";
+        final File out = new File(dir, base + ".mp4");
+        if (out.exists() && out.length() > 50000) return;
+        if (!CACHE_ACTIVE.add(base)) return;
         Thread t = new Thread(new Runnable() {
             public void run() {
-                String dir = getFilesDir().getAbsolutePath();
-                String base = bv + "_" + cid + "_q64";
-                File out = new File(dir, base + ".mp4");
-                if (out.exists() && out.length() > 50000) return;
-                File vf = new File(dir, base + ".v.tmp");
-                File af = new File(dir, base + ".a.tmp");
+                File vpart = new File(dir, base + ".v.part");
+                File vdone = new File(dir, base + ".v.done");
+                File apart = new File(dir, base + ".a.part");
+                File adone = new File(dir, base + ".a.done");
                 File tf = new File(dir, base + ".mp4.tmp");
+                boolean ok = false;
                 try {
-                    if (!download(vurl, headers, vf)) return;
-                    boolean hasA = aurl != null && aurl.length() > 0 && download(aurl, headers, af);
-                    if (!mux(vf, hasA && af.length() > 0 ? af : null, tf)) return;
-                    if (tf.length() > 50000 && tf.renameTo(out)) {
-                        try { FileOutputStream fo = new FileOutputStream(new File(dir, base + ".txt")); fo.write((title == null ? "" : title).getBytes("UTF-8")); fo.close(); } catch (Throwable x) {}
+                    boolean hasA = aurl != null && aurl.length() > 0;
+                    if (!downloadResumable(vurl, headers, vpart, vdone)) return;
+                    if (hasA) {
+                        if (!downloadResumable(aurl, headers, apart, adone)) return;
+                    } else {
+                        apart.delete(); adone.delete();
+                    }
+                    if (!mux(vdone, hasA ? adone : null, tf)) return;
+                    if (tf.length() > 50000) {
+                        if (out.exists()) out.delete();
+                        if (tf.renameTo(out)) {
+                            ok = true;
+                            try { FileOutputStream fo = new FileOutputStream(new File(dir, base + ".txt")); fo.write((title == null ? "" : title).getBytes("UTF-8")); fo.close(); } catch (Throwable x) { }
+                            pruneCache(dir, base);
+                        }
                     }
                 } catch (Throwable x) {
                     Log.w(TAG, "cache: " + x);
                 } finally {
-                    vf.delete(); af.delete(); tf.delete();
+                    if (ok) {
+                        vpart.delete(); vdone.delete(); apart.delete(); adone.delete(); tf.delete();
+                    } else {
+                        tf.delete(); /* keep .part / .done so the next attempt resumes */
+                    }
+                    CACHE_ACTIVE.remove(base);
+                }
+                if (ok) {
+                    try { SubCache.prefetch(BiliActivity.this, bv, cid); } catch (Throwable x) { }
                 }
             }
         }, "cache-dl");
@@ -557,33 +646,65 @@ public class BiliActivity extends NativeActivity {
         t.start();
     }
 
-    private boolean download(String url, String headers, File to) {
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(20000);
-            conn.setRequestProperty("User-Agent", DEFAULT_UA);
-            conn.setRequestProperty("Referer", "https://www.bilibili.com/");
-            if (headers != null) {
-                String[] lines = headers.split("\r\n|\n");
-                for (int i = 0; i < lines.length; i++) {
-                    int c = lines[i].indexOf(':');
-                    if (c > 0) conn.setRequestProperty(lines[i].substring(0, c).trim(), lines[i].substring(c + 1).trim());
+    /** append/resume with HTTP Range; returns true only when the whole track is saved as done */
+    private boolean downloadResumable(String url, String headers, File part, File done) {
+        if (done.exists() && done.length() > 1000) return true;
+        final int attempts = 4;
+        for (int attempt = 0; attempt < attempts; attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                long have = part.exists() ? part.length() : 0;
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(25000);
+                conn.setRequestProperty("User-Agent", DEFAULT_UA);
+                conn.setRequestProperty("Referer", "https://www.bilibili.com/");
+                if (headers != null) {
+                    String[] lines = headers.split("\r\n|\n");
+                    for (int i = 0; i < lines.length; i++) {
+                        int c = lines[i].indexOf(':');
+                        if (c > 0) conn.setRequestProperty(lines[i].substring(0, c).trim(), lines[i].substring(c + 1).trim());
+                    }
                 }
+                if (have > 0) conn.setRequestProperty("Range", "bytes=" + have + "-");
+                conn.connect();
+                int code = conn.getResponseCode();
+                if (code == 416 && have > 0) {
+                    part.delete();
+                    continue;
+                }
+                if (code != 200 && code != 206) throw new IOException("http " + code);
+                boolean append = (code == 206 && have > 0);
+                long cl = -1;
+                try {
+                    String cls = conn.getHeaderField("Content-Length");
+                    if (cls != null && cls.length() > 0) cl = Long.parseLong(cls.trim());
+                } catch (Throwable x) { }
+                InputStream in = conn.getInputStream();
+                OutputStream os = new FileOutputStream(part, append);
+                byte[] buf = new byte[65536];
+                long got = 0;
+                int n;
+                while ((n = in.read(buf)) > 0) { os.write(buf, 0, n); got += n; }
+                os.flush();
+                os.close();
+                in.close();
+                if (cl >= 0 && got < cl) throw new IOException("short read " + got + "/" + cl);
+                if (part.length() > 1000) {
+                    if (done.exists()) done.delete();
+                    if (part.renameTo(done)) return true;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "download try " + (attempt + 1) + "/" + attempts + ": " + t);
+                if (attempt + 1 < attempts) {
+                    try { Thread.sleep(1500); } catch (Throwable x) { }
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
             }
-            conn.connect();
-            InputStream in = conn.getInputStream();
-            OutputStream os = new FileOutputStream(to);
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
-            os.close(); in.close();
-            return to.length() > 0;
-        } catch (Throwable t) {
-            Log.w(TAG, "download: " + t);
-            return false;
-        } finally { if (conn != null) conn.disconnect(); }
+        }
+        return false;
     }
 
     private boolean mux(File vf, File af, File out) {
@@ -789,15 +910,16 @@ public class BiliActivity extends NativeActivity {
                 String bv = nativeBvid();
                 if (bv != null) mPlayBv = bv;
                 if (bv != null && !bv.equals(mPartsBv)) { mPartsBv = bv; parts = null; }
+                long nc = nativeCid();
+                if (nc > 0) mCid = nc;
+                if (!videoUrl.startsWith("file:")) {
+                    String nt = nativeTitle();
+                    if (nt != null && nt.length() > 0) mTitle = nt;
+                }
             } catch (Throwable t) { }
         }
         final String fbv = mPlayBv;
         final long fcid = mCid;
-        runOnUiThread(new Runnable() {
-            public void run() {
-                if (!live && mOverlay != null && !videoUrl.startsWith("file:")) mOverlay.load(fbv, fcid);
-            }
-        });
         final Controls cb = mControls;
         if (cb != null) {
             runOnUiThread(new Runnable() {
@@ -817,6 +939,9 @@ public class BiliActivity extends NativeActivity {
                 if (live && mOverlay != null) {
                     mOverlay.clear();
                     mOverlay.setVisibility(View.GONE);
+                } else if (mOverlay != null) {
+                    mOverlay.setVisibility(View.VISIBLE);
+                    mOverlay.load(fbv, fcid);
                 }
             }
         });
