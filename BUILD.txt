@@ -578,3 +578,11 @@ Windows 与 Android 版本号同步 gui-36；Windows SHA1+嵌套 SHA256 双签 x
 Windows EXE 884,992 B MD5 c1655d17226536a5fbfd9435913a6450 SHA256 4a077ceb078c737589032df093dc63971bf4df293c27fac2b5245b5fc30f44db
 Setup 533,961 B MD5 a407e21908327bbe75373a45d44961e3 SHA256 fe6a55df86d95ac4b718ce35fb174c45206c2dbc18b23b04dedc291a724046bc
 APK 828,000 B MD5 c4810ae2445f77d6d25e587f706a3bf3 SHA256 9a022b82bd17f11f9bfa0fec52c2de18afc4dd9ba5c9a4702b4910ad4531040e
+
+=== gui-37 正式版 (2026-12-20) ===
+修复版本号卡死：已安装的 gui-36 测试版 APP_VER=gui-36，与正式 gui-36 相等导致在线更新判断“已是最新版”；因此正式版顺延为 gui-37，旧 36 测试版检查 latest（gui-37）时 up_ver_cmp > 0 会正常弹出更新。
+内容与上一版 gui-36 正式版一致：列表封面缩略图红蓝通道修复、国内默认 GH Proxy + 5 秒总超时、安装器先检测 DirectShow 解码器（有则跳过 LAV 推荐）、在线更新包 Authenticode 签名与证书指纹校验、账号密码登录设备标识 device_name/model=the-damn-small-bili、Windows 退出登录调用服务端 /login/exit/v2 注销。
+Windows 与 Android 版本号同步 gui-37；Windows SHA1+嵌套 SHA256 双签 xiaowu152，APK 重编签名。
+Windows EXE 886,528 B MD5 19f426364914a8444c6b420ab504b0ee SHA256 f7763c3167f55511e88e7ea0e32758b5b9bfba8ad19a9fc3963fa1a703747749
+Setup 536,707 B MD5 7339f0abd7aa94247f12e35082eb87ed SHA256 28c324027ccbda11242d7b1b6dbb9e85bee1ae25d68f5fc5a4e4a196f5a44537
+APK 828,000 B MD5 315cdd5cab1b46c16c8c26375ee8bc9a SHA256 9a033e490c47bd1a04da68c3c80b1221937f98b3b5bd7ea75c8b98748e9c4db9

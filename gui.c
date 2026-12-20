@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-36"
-#define APP_VER_W L"gui-36"
+#define APP_VER "gui-37"
+#define APP_VER_W L"gui-37"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
