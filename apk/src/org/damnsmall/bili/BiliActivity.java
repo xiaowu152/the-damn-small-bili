@@ -92,6 +92,7 @@ public class BiliActivity extends NativeActivity {
     private static final String P_LANG = "lang";
     volatile MediaPlayer mPlayer, mAudio;
     volatile boolean mPaused;
+    volatile boolean mLive;
     volatile float mSpeed = 1f, mVol = 1f;
     private View mLoginWrap;
     volatile OverlayView mOverlay;
@@ -250,7 +251,7 @@ public class BiliActivity extends NativeActivity {
     private void applyParams(MediaPlayer p) {
         if (p == null) return;
         try { p.setVolume(mVol, mVol); } catch (Throwable t) { }
-        try { if (Build.VERSION.SDK_INT >= 23) { PlaybackParams pp = p.getPlaybackParams(); pp.setSpeed(mSpeed); p.setPlaybackParams(pp); } } catch (Throwable t) { }
+        if (!mLive) try { if (Build.VERSION.SDK_INT >= 23) { PlaybackParams pp = p.getPlaybackParams(); pp.setSpeed(mSpeed); p.setPlaybackParams(pp); } } catch (Throwable t) { }
     }
     public float cycleSpeed() {
         int idx = 2;
@@ -283,7 +284,7 @@ public class BiliActivity extends NativeActivity {
 
     public void seekTo(float k) {
         MediaPlayer p = mPlayer;
-        if (p == null) return;
+        if (p == null || mLive) return;
         try {
             int d = p.getDuration();
             if (d > 0) p.seekTo((int) (d * Math.max(0f, Math.min(1f, k))));
@@ -763,6 +764,17 @@ public class BiliActivity extends NativeActivity {
      * player thread, returns. nativeVideoEnded() fires once for the current session.
      */
     public void playVideo(final String videoUrl, final String headers, final String audioUrl, final int token) {
+        startPlayback(videoUrl, headers, audioUrl, token, false);
+    }
+
+    public void playLive(final String videoUrl, final String headers, final String title, final int token) {
+        mTitle = title == null ? "" : title;
+        mPlayBv = "";
+        mCid = 0;
+        startPlayback(videoUrl, headers, "", token, true);
+    }
+
+    private void startPlayback(final String videoUrl, final String headers, final String audioUrl, final int token, final boolean live) {
         if (videoUrl == null || videoUrl.length() == 0) {
             nativePlayError(token, "empty stream url");
             nativeVideoEnded(token);
@@ -771,16 +783,19 @@ public class BiliActivity extends NativeActivity {
         final int gen;
         mPlayToken = token;
         mPaused = false;
-        try {
-            String bv = nativeBvid();
-            if (bv != null) mPlayBv = bv;
-            if (bv != null && !bv.equals(mPartsBv)) { mPartsBv = bv; parts = null; }
-        } catch (Throwable t) { }
+        mLive = live;
+        if (!live) {
+            try {
+                String bv = nativeBvid();
+                if (bv != null) mPlayBv = bv;
+                if (bv != null && !bv.equals(mPartsBv)) { mPartsBv = bv; parts = null; }
+            } catch (Throwable t) { }
+        }
         final String fbv = mPlayBv;
         final long fcid = mCid;
         runOnUiThread(new Runnable() {
             public void run() {
-                if (mOverlay != null && !videoUrl.startsWith("file:")) mOverlay.load(fbv, fcid);
+                if (!live && mOverlay != null && !videoUrl.startsWith("file:")) mOverlay.load(fbv, fcid);
             }
         });
         final Controls cb = mControls;
@@ -796,10 +811,17 @@ public class BiliActivity extends NativeActivity {
             mVideoReady = false;
         }
         runOnUiThread(new Runnable() {
-            public void run() { ensureOverlay(); }
+            public void run() {
+                ensureOverlay();
+                if (mControls != null) mControls.setLive(live);
+                if (live && mOverlay != null) {
+                    mOverlay.clear();
+                    mOverlay.setVisibility(View.GONE);
+                }
+            }
         });
         Thread t = new Thread(new Runnable() {
-            public void run() { runPlayback(gen, videoUrl, headers, audioUrl); }
+            public void run() { runPlayback(gen, videoUrl, headers, audioUrl, live); }
         }, "bili-player-" + gen);
         t.start();
     }
@@ -852,7 +874,7 @@ public class BiliActivity extends NativeActivity {
         return null;
     }
 
-    private void runPlayback(int gen, String videoUrl, String headers, String audioUrl) {
+    private void runPlayback(int gen, String videoUrl, String headers, String audioUrl, boolean live) {
         MediaPlayer vp = null, ap = null;
         try {
             Surface sf = waitSurface(gen, 6000);
@@ -923,7 +945,7 @@ public class BiliActivity extends NativeActivity {
             }
 
             /* the dash audio track is optional: a failure must not kill the video */
-            if (audioUrl != null && audioUrl.length() > 0) {
+            if (!live && audioUrl != null && audioUrl.length() > 0) {
                 try {
                     ap = new MediaPlayer();
                     ap.setAudioStreamType(AudioManager.STREAM_MUSIC);
@@ -955,7 +977,7 @@ public class BiliActivity extends NativeActivity {
             applyParams(vp);
             applyParams(ap);
             vp.start();
-            if (!videoUrl.startsWith("file:")) cacheInBackground(mPlayBv, mCid, mTitle, videoUrl, audioUrl, headers);
+            if (!live && !videoUrl.startsWith("file:")) cacheInBackground(mPlayBv, mCid, mTitle, videoUrl, audioUrl, headers);
             if (ap != null) {
                 try { ap.start(); applyParams(ap); } catch (Throwable t) { Log.w(TAG, "audio start: " + t); }
             }
@@ -975,20 +997,22 @@ public class BiliActivity extends NativeActivity {
                         break;
                     }
                 }
-                int pos;
-                try { pos = vp.getCurrentPosition(); } catch (Throwable t) { break; }
-                if (mPaused) {
-                    stall = 0;
-                    lastPos = pos;
-                } else if (pos == lastPos) {
-                    stall += 200;
-                    if (stall > 15000) {
-                        fail(gen, "stalled", "no progress for 15s at " + pos + "ms");
-                        break;
+                if (!live) {
+                    int pos;
+                    try { pos = vp.getCurrentPosition(); } catch (Throwable t) { break; }
+                    if (mPaused) {
+                        stall = 0;
+                        lastPos = pos;
+                    } else if (pos == lastPos) {
+                        stall += 200;
+                        if (stall > 15000) {
+                            fail(gen, "stalled", "no progress for 15s at " + pos + "ms");
+                            break;
+                        }
+                    } else {
+                        stall = 0;
+                        lastPos = pos;
                     }
-                } else {
-                    stall = 0;
-                    lastPos = pos;
                 }
             }
         } catch (Throwable t) {

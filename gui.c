@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-22"
-#define APP_VER_W L"gui-22"
+#define APP_VER "gui-23"
+#define APP_VER_W L"gui-23"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -308,8 +308,9 @@ static void dl_tap(int sx, int sy);
 static void do_live_list(void);
 static void do_live_search(void);
 static void live_open(int idx);
+static char *live_playurl_fetch(long long roomid, int hls);
 static void live_dm_stop(void);
-#ifndef PLAT_WIN
+#if !defined(PLAT_WIN) && !defined(PLAT_ANDROID)
 static void live_open(int idx) { (void)idx; }
 #endif
 static char g_play_diag[900];
@@ -475,6 +476,8 @@ static pthread_mutex_t rv_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t rv_th;
 static volatile int rv_state;   /* 0 idle, 1 running, 2 finished */
 static volatile int rv_cancel;  /* user tapped cancel */
+static volatile int rv_live_mode;
+static volatile long long rv_live_roomid;
 static volatile int g_playing;  /* mediaplayer owns the screen */
 static char *rv_vurl, *rv_aurl;
 static char rv_bvid[20];
@@ -1644,14 +1647,20 @@ static unsigned char *win_http_post(const char *url, const char *body, const cha
 /* jni bridge: Java side (BiliActivity.httpGet) does HttpURLConnection */
 static JavaVM *g_vm;
 static jobject g_act;
-static jmethodID g_m_http, g_m_post, g_m_play, g_m_stop, g_m_size, g_m_set, g_m_playlocal;
+static jmethodID g_m_http, g_m_post, g_m_play, g_m_playlive, g_m_stop, g_m_size, g_m_set, g_m_playlocal;
 
 static void *rv_thread(void *arg)
 {
-	char bvid[20], *a = NULL, *v;
-	snprintf(bvid, sizeof(bvid), "%s", (const char *)arg);
-	free(arg);
-	v = play_urls(bvid, g_rv_cid, &a);
+	char bvid[20], *a = NULL, *v = NULL;
+	if (rv_live_mode) {
+		if (arg) free(arg);
+		v = live_playurl_fetch(rv_live_roomid, 1);
+		if (!v) v = live_playurl_fetch(rv_live_roomid, 0);
+	} else {
+		snprintf(bvid, sizeof(bvid), "%s", (const char *)arg);
+		free(arg);
+		v = play_urls(bvid, g_rv_cid, &a);
+	}
 	pthread_mutex_lock(&rv_mu);
 	rv_vurl = v; rv_aurl = a;
 	pthread_mutex_unlock(&rv_mu);
@@ -1665,6 +1674,7 @@ static void rv_start(const char *bvid, long long cid)
 	if (!arg) return;
 	snprintf(arg, 20, "%s", bvid);
 	g_rv_cid = cid;
+	rv_live_mode = 0;
 	pthread_mutex_lock(&rv_mu);
 	free(rv_vurl); rv_vurl = NULL;
 	free(rv_aurl); rv_aurl = NULL;
@@ -1672,6 +1682,19 @@ static void rv_start(const char *bvid, long long cid)
 	rv_cancel = 0;
 	rv_state = 1;
 	if (pthread_create(&rv_th, NULL, rv_thread, arg) != 0) { free(arg); rv_state = 0; }
+}
+
+static void rv_start_live(long long roomid)
+{
+	pthread_mutex_lock(&rv_mu);
+	free(rv_vurl); rv_vurl = NULL;
+	free(rv_aurl); rv_aurl = NULL;
+	pthread_mutex_unlock(&rv_mu);
+	rv_live_roomid = roomid;
+	rv_live_mode = 1;
+	rv_cancel = 0;
+	rv_state = 1;
+	if (pthread_create(&rv_th, NULL, rv_thread, NULL) != 0) { rv_state = 0; }
 }
 
 static JNIEnv *j_env(void)
@@ -1778,6 +1801,21 @@ static void j_play_video(const char *vurl, const char *hdr, const char *aurl, in
 	(*env)->DeleteLocalRef(env, j3);
 }
 
+static void j_play_live(const char *vurl, const char *hdr, const char *title, int token)
+{
+	JNIEnv *env = j_env();
+	jstring j1, j2, j3;
+	if (!env || !g_act || !g_m_playlive) return;
+	j1 = (*env)->NewStringUTF(env, vurl ? vurl : "");
+	j2 = (*env)->NewStringUTF(env, hdr ? hdr : "");
+	j3 = (*env)->NewStringUTF(env, title ? title : "");
+	(*env)->CallVoidMethod(env, g_act, g_m_playlive, j1, j2, j3, (jint)token);
+	if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+	(*env)->DeleteLocalRef(env, j1);
+	(*env)->DeleteLocalRef(env, j2);
+	(*env)->DeleteLocalRef(env, j3);
+}
+
 static void j_play_local(const char *path, const char *title, long long cid, int token)
 {
 	JNIEnv *env = j_env();
@@ -1806,6 +1844,8 @@ static void j_open_settings(void)
 	(*env)->CallVoidMethod(env, g_act, g_m_set);
 	if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 }
+
+static void open_lang_sheet(int with_close) { (void)with_close; j_open_settings(); }
 
 static int j_window_size(int *w, int *h)
 {
@@ -1918,6 +1958,7 @@ static char g_login_uname[80];    /* who is logged in (empty = not logged in) */
 #ifdef PLAT_ANDROID
 static char *j_get_cookie(void);
 static void login_load_cookie(void) { char *c = j_get_cookie(); g_cookie[0] = 0; if (c) { snprintf(g_cookie, sizeof g_cookie, "%s", c); free(c); } }
+static void login_save_cookie(void) { /* Android persists the cookie in SharedPreferences */ }
 #endif
 
 static char *api_get(const char *url)
@@ -8165,6 +8206,22 @@ static double nowsec(void)
 #endif
 }
 
+/* shared live playUrl fetch (web -> FLV, h5 -> HLS m3u8) */
+static char *live_playurl_fetch(long long roomid, int hls)
+{
+	char url[512], *js, *p, *u;
+	snprintf(url, sizeof url, "https://api.live.bilibili.com/room/v1/Room/playUrl?cid=%lld&qn=10000&platform=%s", roomid, hls ? "h5" : "web");
+	js = api_get_ref(url, "https://live.bilibili.com/");
+	if (!js) return NULL;
+	p = strstr(js, "\"durl\":[");
+	if (!p) { free(js); return NULL; }
+	u = jstr(p, "url", 0);
+	free(js);
+	if (u && (!strncmp(u, "http://", 7) || !strncmp(u, "https://", 8))) return u;
+	free(u);
+	return NULL;
+}
+
 #ifdef PLAT_WIN
 /* ======================================================================
  * windows playback without ffmpeg: Media Foundation SourceReader (the
@@ -12841,6 +12898,25 @@ JNIEXPORT jstring JNICALL Java_org_damnsmall_bili_BiliActivity_nativeGetUname(JN
 	return (*env)->NewStringUTF(env, g_login_uname);
 }
 
+static void live_open(int idx)
+{
+	char title[160];
+	if (idx < 0 || idx >= nitems || items[idx].roomid <= 0) return;
+	snprintf(title, sizeof title, "%s", items[idx].title);
+	snprintf(rv_title, sizeof rv_title, "%s", title);
+	g_play_back = ST_LIST;
+	g_play_err[0] = 0; g_play_err_t = 0;
+	g_video_ended = 0;
+	g_playing = 0;
+	state = ST_PLAY;
+	rv_start_live(items[idx].roomid);
+	if (rv_state != 1) {
+		snprintf(g_play_err, sizeof g_play_err, "%s", LX("直播解析线程启动失败", "Failed to start live resolver"));
+		g_play_err_t = (int)time(NULL);
+	}
+	g_dirty = 1;
+}
+
 void android_main(struct android_app *app)
 {
 	JNIEnv *env = NULL;
@@ -12856,6 +12932,7 @@ void android_main(struct android_app *app)
 	g_m_http = (*env)->GetMethodID(env, cls, "httpGet", "(Ljava/lang/String;Ljava/lang/String;)[B");
 	g_m_post = (*env)->GetMethodID(env, cls, "httpPost", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B");
 	g_m_play = (*env)->GetMethodID(env, cls, "playVideo", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V");
+	g_m_playlive = (*env)->GetMethodID(env, cls, "playLive", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V");
 	g_m_stop = (*env)->GetMethodID(env, cls, "stopVideo", "()V");
 	g_m_playlocal = (*env)->GetMethodID(env, cls, "playLocal", "(Ljava/lang/String;Ljava/lang/String;JI)V");
 	g_m_size = (*env)->GetMethodID(env, cls, "getWindowSize", "()[I");
@@ -12892,16 +12969,30 @@ void android_main(struct android_app *app)
 		}
 		if (rv_state == 2) {
 			char *v = NULL, *a = NULL;
-			int cancelled;
+			int cancelled, live;
 			rv_state = 0;
 			pthread_join(rv_th, NULL);
 			pthread_mutex_lock(&rv_mu);
 			v = rv_vurl; a = rv_aurl; rv_vurl = NULL; rv_aurl = NULL;
 			pthread_mutex_unlock(&rv_mu);
+			live = rv_live_mode;
+			rv_live_mode = 0;
 			cancelled = rv_cancel;
 			rv_cancel = 0;
 			if (cancelled) {
 				state = ST_LIST;
+			} else if (live) {
+				if (v) {
+					char hdr[512];
+					snprintf(hdr, sizeof(hdr), "Referer: https://live.bilibili.com/\r\nUser-Agent: %s\r\n", UA_D);
+					g_my_token = ++g_token_seq;
+					g_video_ended = 0;
+					j_play_live(v, hdr, rv_title, g_my_token);
+					g_playing = 1;
+				} else {
+					snprintf(g_play_err, sizeof(g_play_err), "%s", LX("直播流解析失败（未开播、被风控或网络错误）", "Failed to resolve live stream (offline, blocked or network error)"));
+					g_play_err_t = (int)time(NULL);
+				}
 			} else if (v) {
 				char hdr[512];
 				snprintf(hdr, sizeof(hdr), "Referer: %s\r\nUser-Agent: %s\r\n", REF, UA_D);

@@ -37,6 +37,7 @@ public class Controls extends View {
 
     private float downX, downY;
     private boolean moved;
+    private boolean live;
     private int scroll;
     private long lastTouch = System.currentTimeMillis();
 
@@ -48,6 +49,7 @@ public class Controls extends View {
     }
 
     public int mode() { return mode; }
+    public void setLive(boolean v) { live = v; invalidate(); }
 
     public void showBar() {
         mode = BAR;
@@ -119,8 +121,9 @@ public class Controls extends View {
         c.drawRect(0, 0, W, d(52), fill(C_BG));
         c.drawRect(0, d(52) - d(1), W, d(52), fill(C_LINE));
         button(c, rBack, Lang.s(Lang.BACK), false);
-        PxFont.drawClipped(c, d(84), d(14), act.currentTitle(), C_FG, fs, rSpeed.left - d(84) - d(6));
-        button(c, rSpeed, String.format("%.2gx", act.mSpeed).replace("x", "x"), false);
+        float titleEnd = (live ? rVdn.left : rSpeed.left) - d(84) - d(6);
+        PxFont.drawClipped(c, d(84), d(14), act.currentTitle(), C_FG, fs, titleEnd);
+        if (!live) button(c, rSpeed, String.format("%.2gx", act.mSpeed).replace("x", "x"), false);
         button(c, rVdn, "-", false);
         button(c, rVup, "+", false);
 
@@ -128,6 +131,14 @@ public class Controls extends View {
         float y0 = H - d(126);
         c.drawRect(0, y0, W, H, fill(C_BG));
         c.drawRect(0, y0, W, y0 + d(1), fill(C_ACC));
+
+        if (live) {
+            PxFont.draw(c, d(12), y0 + d(10), "LIVE", C_ACC, fs);
+            button(c, rPause, act.isPaused() ? Lang.s(Lang.PLAY) : Lang.s(Lang.PAUSE), false);
+            button(c, rStop, Lang.s(Lang.STOP), false);
+            if (mode == BAR) postInvalidateDelayed(500);
+            return;
+        }
 
         int[] pr = act.progress();
         int pos = pr[0], dur = pr[1];
@@ -281,17 +292,17 @@ public class Controls extends View {
             return; /* taps in the empty area do nothing, 关闭 is explicit */
         }
         if (mode != BAR) { mode = BAR; invalidate(); return; }
-        if (rRail.contains(x, y) && rRail.width() > 0) {
+        if (!live && rRail.contains(x, y) && rRail.width() > 0) {
             act.seekTo((x - rRail.left) / rRail.width());
             invalidate();
             return;
         }
-        if (rSpeed.contains(x, y)) { act.cycleSpeed(); invalidate(); return; }
+        if (!live && rSpeed.contains(x, y)) { act.cycleSpeed(); invalidate(); return; }
         if (rVdn.contains(x, y)) { act.volStep(-1); invalidate(); return; }
         if (rVup.contains(x, y)) { act.volStep(1); invalidate(); return; }
         if (rBack.contains(x, y) || rStop.contains(x, y)) { act.hostStop(); return; }
         if (rPause.contains(x, y)) { act.togglePause(); invalidate(); return; }
-        if (rSheet.contains(x, y)) {
+        if (!live && rSheet.contains(x, y)) {
             mode = SHEET;
             scroll = 0;
             act.requestParts();
