@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-37"
-#define APP_VER_W L"gui-37"
+#define APP_VER "gui-38"
+#define APP_VER_W L"gui-38"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -384,6 +384,8 @@ static int px_start(const char *vurl);
 static int verify_open_ie(void);
 #endif
 static void do_search(void);
+static void do_ranking(void);
+static void do_related(const char *bvid);
 static void login_form_geo(int *fx, int *fw);
 static void cin_place(void);
 static void cin_hide(void);
@@ -2515,6 +2517,7 @@ static int list_load_ex(const char *json, int append)
 	p = strstr(json, "\"result\":[");
 	if (!p) p = strstr(json, "\"list\":[");
 	if (!p) p = strstr(json, "\"item\":[");
+	if (!p) p = strstr(json, "\"data\":[");
 	if (!p) { lay_invalidate(); return 0; }
 	q = strchr(p, '[') + 1;
 	while (*q && nitems < MAXI) {
@@ -3541,9 +3544,9 @@ static void draw_detail(void)
 				int w = text_w(LX("评论", "Comments"), 1);
 				fill(20, 744, bw2, 50, C_SEL);
 				text(20 + (bw2 - w) / 2, 761, LX("评论", "Comments"), C_FG, 1);
-				w = text_w(LX("返回", "Back"), 1);
+				w = text_w(LX("相关推荐", "Related"), 1);
 				fill(bx2, 744, bw2, 50, C_SEL);
-				text(bx2 + (bw2 - w) / 2, 761, LX("返回", "Back"), C_FG, 1);
+				text(bx2 + (bw2 - w) / 2, 761, LX("相关推荐", "Related"), C_FG, 1);
 			} else {
 				fill(bx2, 744, bw2, 50, C_SEL);
 				text(bx2 + (bw2 - text_w(LX("返回", "Back"), 1)) / 2, 761, LX("返回", "Back"), C_FG, 1);
@@ -6972,8 +6975,9 @@ static void draw_header(void)
 	fill(0, 0, FBW, TOPH, C_TOP);
 	fill(0, 0, FBW, 2, C_ACC);
 	fill(0, TOPH - 1, FBW, 1, C_SEL);
-	draw_lens(24, 22);
-	if (query[0] && !g_ed_ok) {
+	if (state == ST_LIST && g_page_mode == 7) text(18, 14, "<", C_FG, 2);
+	else draw_lens(24, 22);
+	if (query[0] && !g_ed_ok && g_page_mode != 7) {
 		int i;
 		char cut[22];
 		for (i = 0; i < 20 && query[i]; i++) { cut[i] = query[i]; cut[i + 1] = 0; }
@@ -6981,7 +6985,7 @@ static void draw_header(void)
 	}
 	{
 		char st[160], num[24];
-		int home = (state == ST_LIST && !query[0] && (g_page_mode == 0 || g_page_mode == 2 || g_page_mode == 3 || g_page_mode == 4));
+		int home = (state == ST_LIST && !query[0] && (g_page_mode == 0 || g_page_mode == 2 || g_page_mode == 3 || g_page_mode == 4 || g_page_mode == 5));
 		snprintf(num, sizeof(num), "%d", nitems);
 		{
 			char fmt[64]; int k = 0, j = 0; const char *f = TR(S_ITEMS);
@@ -6994,14 +6998,16 @@ static void draw_header(void)
 			else snprintf(st, sizeof(st), "%s  %s", page_title, fmt);
 		}
 		if (home) {
-			const char *l1 = LX("推荐", "For you"), *l2 = LX("热门", "Hot"), *l3 = LX("直播", "Live");
+			const char *l1 = LX("推荐", "For you"), *l2 = LX("热门", "Hot"), *l3 = LX("排行", "Rank"), *l4 = LX("直播", "Live");
 			int lv = (g_page_mode == 3 || g_page_mode == 4);
-			fill(16, 46, 78, 34, g_page_mode == 2 ? C_ACC : C_CARD);
-			text(16 + (78 - text_w(l1, 1)) / 2, 55, l1, g_page_mode == 2 ? 0xffffff : C_FG, 1);
-			fill(100, 46, 68, 34, g_page_mode == 0 ? C_ACC : C_CARD);
-			text(100 + (68 - text_w(l2, 1)) / 2, 55, l2, g_page_mode == 0 ? 0xffffff : C_FG, 1);
-			fill(172, 46, 68, 34, lv ? C_ACC : C_CARD);
-			text(172 + (68 - text_w(l3, 1)) / 2, 55, l3, lv ? 0xffffff : C_FG, 1);
+			fill(16, 46, 66, 34, g_page_mode == 2 ? C_ACC : C_CARD);
+			text(16 + (66 - text_w(l1, 1)) / 2, 55, l1, g_page_mode == 2 ? 0xffffff : C_FG, 1);
+			fill(86, 46, 62, 34, g_page_mode == 0 ? C_ACC : C_CARD);
+			text(86 + (62 - text_w(l2, 1)) / 2, 55, l2, g_page_mode == 0 ? 0xffffff : C_FG, 1);
+			fill(152, 46, 62, 34, g_page_mode == 5 ? C_ACC : C_CARD);
+			text(152 + (62 - text_w(l3, 1)) / 2, 55, l3, g_page_mode == 5 ? 0xffffff : C_FG, 1);
+			fill(218, 46, 62, 34, lv ? C_ACC : C_CARD);
+			text(218 + (62 - text_w(l4, 1)) / 2, 55, l4, lv ? 0xffffff : C_FG, 1);
 			text(FBW - 10 - text_w(st, 1), 55, st, C_DIM, 1);
 		} else {
 			text(14, 55, st, C_DIM, 1);
@@ -7354,6 +7360,36 @@ static void do_popular(void)
 	state = ST_LIST;
 }
 
+static void do_ranking(void)
+{
+	char *d;
+	scroll_y = 0;
+	g_page_mode = 5; g_page_no = 1; g_no_more = 1; g_loading_more = 0;
+	show_loading("loading ranking...");
+	snprintf(page_title, sizeof(page_title), "%s", LX("全站排行榜", "All-site ranking"));
+	d = api_get("https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all");
+	if (d && d[0] && strstr(d, "\"list\":[")) { list_load(d); thumbs_begin(); }
+	else { nitems = 0; snprintf(page_title, sizeof(page_title), "%s", TR(S_NONET)); }
+	free(d);
+	state = ST_LIST;
+}
+
+static void do_related(const char *bvid)
+{
+	char url[320], *d;
+	if (!bvid || !bvid[0]) return;
+	scroll_y = 0;
+	g_page_mode = 7; g_page_no = 1; g_no_more = 1; g_loading_more = 0;
+	show_loading("loading related...");
+	snprintf(page_title, sizeof(page_title), "%s", LX("相关推荐", "Related"));
+	snprintf(url, sizeof url, "https://api.bilibili.com/x/web-interface/archive/related?bvid=%s", bvid);
+	d = api_get(url);
+	if (d && d[0] && strstr(d, "\"data\":[")) { list_load(d); thumbs_begin(); }
+	else { nitems = 0; snprintf(page_title, sizeof(page_title), "%s", TR(S_NONET)); }
+	free(d);
+	state = ST_LIST;
+}
+
 /* ---------------- live rooms (list / search / entry) ---------------- */
 static void live_item_add(const char *buf)
 {
@@ -7485,6 +7521,7 @@ static void do_load_more(void)
 	char *d = NULL;
 	int added = 0;
 	if (g_loading_more || g_no_more || nitems <= 0 || nitems >= MAXI) return;
+	if (g_page_mode == 5 || g_page_mode == 7) { g_no_more = 1; return; }
 	g_loading_more = 1;
 	render(); bak_present();
 	if (g_page_mode == 2) {
@@ -13895,12 +13932,17 @@ static void tap(int sx, int sy)
 			return;
 		}
 		if (sy < TOPH) {
-			if (!query[0] && (g_page_mode == 0 || g_page_mode == 2 || g_page_mode == 3 || g_page_mode == 4) && sy >= 44 && sy < 84) {
-				if (sx >= 16 && sx < 94) { do_recommend(); return; }
-				if (sx >= 100 && sx < 168) { do_popular(); return; }
-				if (sx >= 172 && sx < 240) { do_live_list(); return; }
+			if (!query[0] && (g_page_mode == 0 || g_page_mode == 2 || g_page_mode == 3 || g_page_mode == 4 || g_page_mode == 5) && sy >= 44 && sy < 84) {
+				if (sx >= 16 && sx < 82) { do_recommend(); return; }
+				if (sx >= 86 && sx < 148) { do_popular(); return; }
+				if (sx >= 152 && sx < 214) { do_ranking(); return; }
+				if (sx >= 218 && sx < 280) { do_live_list(); return; }
 			}
-			if (sy < 44 && sx < 46) { if (g_ed_ok) sed_sync_to_query(); state = ST_KBD; qlen = (int)strlen(query); sed_focus(); return; }  /* the lens */
+			if (sy < 44 && sx < 46) {
+				if (g_page_mode == 7) { state = ST_DETAIL; return; }
+				if (g_ed_ok) sed_sync_to_query();
+				state = ST_KBD; qlen = (int)strlen(query); sed_focus(); return;  /* the lens */
+			}
 			return;
 		}
 		{
@@ -13971,7 +14013,11 @@ static void tap(int sx, int sy)
 		if (sy >= 744 && sy < 794) {
 			int bw2 = (FBW - 52) / 2, bx2 = 32 + bw2;
 			if (sx >= 20 && sx < 20 + bw2) { cm_open(); return; }
-			if (sx >= bx2 && sx < bx2 + bw2) { state = ST_LIST; return; }
+			if (sx >= bx2 && sx < bx2 + bw2) {
+				if (g_dt.loaded && g_dt.bvid[0]) do_related(g_dt.bvid);
+				else state = ST_LIST;
+				return;
+			}
 		}
 		return;
 	}
