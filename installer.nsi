@@ -3,6 +3,7 @@
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "nsDialogs.nsh"
 
 !define APP_NAME "the-damn-small-bili"
 !define APP_DISPLAY "the-damn-small-bili（该死的小哔哩）"
@@ -11,6 +12,10 @@ Unicode true
 !define APP_PUB "xiaowu152"
 !define APP_URL "https://github.com/xiaowu152/the-damn-small-bili"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\the-damn-small-bili"
+Var HAS_DS
+Var LAVCheck
+Var LAVCheckState
+Var DidInstall
 
 Name "${APP_DISPLAY}"
 OutFile "the-damn-small-bili-setup-gui-35.exe"
@@ -43,9 +48,11 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "${APP_PUB}"
 !define MUI_FINISHPAGE_RUN_TEXT "$(RUN_APP)"
 !define MUI_FINISHPAGE_LINK "$(LINK_PROJECT)"
 !define MUI_FINISHPAGE_LINK_LOCATION "${APP_URL}"
+!define LAV_URL "https://gh-proxy.org/https://github.com/Nevcairiel/LAVFilters/releases/download/0.83/LAVFilters-0.83-Installer.exe"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
+Page custom lavPage lavPageLeave
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
@@ -64,6 +71,26 @@ LangString LINK_PROJECT ${LANG_SIMPCHINESE} "项目主页（GitHub）"
 LangString LINK_PROJECT ${LANG_TRADCHINESE} "專案首頁（GitHub）"
 LangString LINK_PROJECT ${LANG_ENGLISH} "Project homepage (GitHub)"
 
+LangString LAV_TITLE ${LANG_SIMPCHINESE} "推荐安装 LAV Filters 解码器"
+LangString LAV_TITLE ${LANG_TRADCHINESE} "推薦安裝 LAV Filters 解碼器"
+LangString LAV_TITLE ${LANG_ENGLISH} "Recommended: LAV Filters decoder"
+
+LangString LAV_SUBTITLE ${LANG_SIMPCHINESE} "未检测到可用的 DirectShow 播放解码器"
+LangString LAV_SUBTITLE ${LANG_TRADCHINESE} "未偵測到可用的 DirectShow 播放解碼器"
+LangString LAV_SUBTITLE ${LANG_ENGLISH} "No usable DirectShow playback decoder was detected"
+
+LangString LAV_BODY ${LANG_SIMPCHINESE} "本程序不内置视频解码器以保持极小体积。未检测到可用的 DirectShow 解码器（LAV/K-Lite/ffdshow 等）时，播放可能回退到 Media Foundation 并出现卡顿。$\n$\n推荐下载安装 LAV Filters（约 16 MB），安装后本程序会优先用 DirectShow + LAV 播放。"
+LangString LAV_BODY ${LANG_TRADCHINESE} "本程式不內建視訊解碼器以保持極小體積。未偵測到可用的 DirectShow 解碼器（LAV/K-Lite/ffdshow 等）時，播放可能回退到 Media Foundation 並出現卡頓。$\n$\n推薦下載安裝 LAV Filters（約 16 MB），安裝後本程式會優先使用 DirectShow + LAV 播放。"
+LangString LAV_BODY ${LANG_ENGLISH} "This app does not bundle video decoders to stay tiny. No usable DirectShow decoder (LAV/K-Lite/ffdshow etc.) was detected, so playback may fall back to Media Foundation and stutter.$\n$\nInstalling LAV Filters (~16 MB) is recommended; this app will then prefer DirectShow + LAV."
+
+LangString LAV_DL ${LANG_SIMPCHINESE} "安装完成后打开 LAV Filters 下载页（推荐，约 16 MB）"
+LangString LAV_DL ${LANG_TRADCHINESE} "安裝完成後開啟 LAV Filters 下載頁（推薦，約 16 MB）"
+LangString LAV_DL ${LANG_ENGLISH} "Open the LAV Filters download page after install (recommended, ~16 MB)"
+
+LangString LAV_YES ${LANG_SIMPCHINESE} "检测到可用的 DirectShow 解码器，将不再提示安装 LAV Filters。"
+LangString LAV_YES ${LANG_TRADCHINESE} "偵測到可用的 DirectShow 解碼器，將不再提示安裝 LAV Filters。"
+LangString LAV_YES ${LANG_ENGLISH} "A usable DirectShow decoder was detected; LAV Filters prompt is skipped."
+
 LangString SHORTCUT_NAME ${LANG_SIMPCHINESE} "the-damn-small-bili"
 LangString SHORTCUT_NAME ${LANG_TRADCHINESE} "the-damn-small-bili"
 LangString SHORTCUT_NAME ${LANG_ENGLISH} "the-damn-small-bili"
@@ -80,7 +107,58 @@ LangString EXISTING_VER ${LANG_SIMPCHINESE} "检测到已安装版本：$R0$\n�
 LangString EXISTING_VER ${LANG_TRADCHINESE} "偵測到已安裝版本：$R0$\n將覆蓋更新為 ${APP_VER}，並保留現有設定與快取。"
 LangString EXISTING_VER ${LANG_ENGLISH} "Existing installation found: $R0$\nIt will be updated to ${APP_VER}; settings and cache are kept."
 
+Function DetectDSDecoder
+  StrCpy $HAS_DS 0
+  ; LAV Video Decoder CLSID (same fast path as gui.c ds_ext_available)
+  ReadRegStr $0 HKCR "CLSID\{EE30215D-164F-4A92-A4EB-9D4C13390F9F}\InprocServer32" ""
+  ${If} $0 != ""
+    StrCpy $HAS_DS 1
+    Return
+  ${EndIf}
+  ; ffdshow Video Decoder CLSID
+  ReadRegStr $0 HKCR "CLSID\{04FE9017-F873-410E-871E-AB91661A4EF7}\InprocServer32" ""
+  ${If} $0 != ""
+    StrCpy $HAS_DS 1
+    Return
+  ${EndIf}
+FunctionEnd
+
+Function lavPage
+  ${If} $HAS_DS == 1
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "$(LAV_TITLE)" "$(LAV_SUBTITLE)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 44u "$(LAV_BODY)"
+  Pop $0
+  ${NSD_CreateCheckbox} 0 56u 100% 20u "$(LAV_DL)"
+  Pop $LAVCheck
+  ${NSD_Check} $LAVCheck
+  nsDialogs::Show
+FunctionEnd
+
+Function lavPageLeave
+  StrCpy $LAVCheckState 0
+  ${If} $LAVCheck != 0
+    ${NSD_GetState} $LAVCheck $LAVCheckState
+  ${EndIf}
+FunctionEnd
+
+Function .onGUIEnd
+  ${If} $DidInstall == 1
+  ${AndIf} $LAVCheckState == 1
+    ExecShell "open" "${LAV_URL}"
+  ${EndIf}
+FunctionEnd
+
 Function .onInit
+  StrCpy $LAVCheckState 0
+  StrCpy $DidInstall 0
+  Call DetectDSDecoder
   ; detect old install and silently default to same directory
   ReadRegStr $R0 HKLM "${UNINST_KEY}" "DisplayVersion"
   ${If} $R0 != ""
@@ -94,6 +172,7 @@ FunctionEnd
 
 Section "the-damn-small-bili" SecMain
   SectionIn RO
+  StrCpy $DidInstall 1
   ; close a running instance so the exe is not locked
   nsExec::ExecToLog 'taskkill /F /IM ${APP_EXE}'
   SetOutPath "$INSTDIR"
