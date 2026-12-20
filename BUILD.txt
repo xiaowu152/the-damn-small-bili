@@ -454,3 +454,11 @@ EXE 801,992 B MD5 84aa389d2dfa14d0bdca4c4fce43f340
 
 === gui-22 installer (2026-12-20) ===
 新增 NSIS 安装器 installer.nsi，产物 the-damn-small-bili-setup-gui-22.exe：安装到 Program Files\the-damn-small-bili，写入控制面板卸载项、开始菜单/桌面快捷方式，自动关闭正在运行的旧实例；卸载支持选择是否保留 %APPDATA%\the-damn-small-bili 数据。Setup 524,472 B MD5 470893053f0e73092fe83d5c659d3507
+
+
+=== gui-23 (2026-12-20) ===
+Android 直播播放：复用系统 MediaPlayer + SurfaceView，不引入 ExoPlayer/FFmpeg。直播 playUrl 改走 platform=h5（m3u8），失败回退 platform=web（FLV）；新增 JNI playLive/Java 直播模式，跳过副音轨、后台缓存与 15 秒进度卡死检测；直播界面隐藏倍速/进度条/选集，仅保留 LIVE、暂停、停止；Android 端补齐 login_save_cookie 空实现与 open_lang_sheet 转发。
+Windows：版本号同步 gui-23，补 Windows zlib 静态链接后重新构建并双签 xiaowu152（SHA1+嵌套 SHA256）。
+EXE 850,136 B MD5 25309bc45bac0d83eeac416b22bdc16c
+Setup 518,377 B MD5 2dc4a0cfd9d7e6fc547b0bd79ad3fa99
+APK 815,712 B MD5 dd05e110160f5ca9171444abe8e6729c
