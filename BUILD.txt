@@ -542,3 +542,12 @@ Windows 与 Android 版本号同步 gui-33；Windows SHA1+嵌套 SHA256 双签 x
 EXE 878,808 B MD5 bd5f63ca8794787e29a0721cb6b78f41 SHA256 2a7405b0741da03e1feb010b9052cf12797aa9739b9a15d36ec4006da960d130
 Setup 530,605 B MD5 d375724089f2e22d4e1d570bddd36d70 SHA256 45e06fc141d7b51ac36e5071faab30dfaace6360a0b270131f5c4ea5d3365669
 APK 828,000 B MD5 81a66fc5c85404e40e18ddd0bee87e54 SHA256 ea7538a59d5225de4cebc4923d66556b90c1dc1b051aaed2ebc20697ad444333
+
+=== gui-34 (2026-12-20) ===
+Cookie 落盘加密：Windows 使用 DPAPI（CryptProtectData/CryptUnprotectData，当前系统用户绑定，应用自定义 entropy），APPDATA 下 the-damn-small-bili.cookie 改为二进制密文；首次读取旧明文文件会自动迁移覆盖为密文，内存中的 g_cookie 仍需明文供 API 请求使用。
+Android 新增 CookieVault：API 23+ 用 Android Keystore AES-256/GCM 加密 Cookie，API 21-22 用 Android Keystore RSA 加密；SharedPreferences 改存 cookie_enc，旧的明文 cookie 读取一次后自动迁移并删除；SubCache/原生层拿到的仍是解密后的内存字符串。
+登录页文案改为“Cookie 已加密保存在本机，不上传任何第三方”。
+Windows 与 Android 版本号同步 gui-34；Windows SHA1+嵌套 SHA256 双签 xiaowu152，APK 重编签名。
+EXE 879,832 B MD5 927860d567b51d641f2d846a090f6392 SHA256 122c897cabf917b6c0f1b95b4b0728e0bbb9aa750edc8c6b3dff945092b1a418
+Setup 530,917 B MD5 ecd6189723af4117f895b645ee22c89a SHA256 522b983e5c0103ef0c595d9fc5fdcefb6b41c45c20590860308f998c0950f851
+APK 828,000 B MD5 4008d3ef34f00df4171159ebaa4b1257 SHA256 1855fd75f2065b70288b1cb8f2402538166d07a6c2ed42df5732e33c8f9f2087

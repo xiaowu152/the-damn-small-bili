@@ -172,14 +172,38 @@ public class BiliActivity extends NativeActivity {
     public String currentTitle() { return mTitle == null ? "" : mTitle; }
 
     /* ---- account (cookie from WebView login, persisted in prefs) ---- */
-    public String getCookie() { return mPrefs == null ? "" : mPrefs.getString("cookie", ""); }
+    public String getCookie() {
+        if (mPrefs == null) return "";
+        String enc = mPrefs.getString("cookie_enc", "");
+        if (enc != null && enc.length() > 0) {
+            String c = CookieVault.decrypt(this, enc);
+            if (c != null) return c;
+        }
+        String legacy = mPrefs.getString("cookie", "");
+        if (legacy != null && legacy.length() > 0) {
+            saveCookie(legacy);   // migrate old plaintext pref to encrypted storage
+            return legacy;
+        }
+        return "";
+    }
     public boolean isLoggedIn() { return getCookie().indexOf("SESSDATA=") >= 0; }
     public String loginName() {
         try { String u = nativeGetUname(); return u == null ? "" : u; } catch (Throwable t) { return ""; }
     }
     private void saveCookie(String c) {
-        if (mPrefs != null) mPrefs.edit().putString("cookie", c).apply();
-        try { nativeSetCookie(c == null ? "" : c); } catch (Throwable t) { Log.w(TAG, "setCookie: " + t); }
+        c = c == null ? "" : c;
+        if (mPrefs != null) {
+            if (c.length() == 0) {
+                mPrefs.edit().remove("cookie_enc").remove("cookie").apply();
+            } else {
+                String enc = CookieVault.encrypt(this, c);
+                if (enc != null && enc.length() > 0)
+                    mPrefs.edit().putString("cookie_enc", enc).remove("cookie").apply();
+                else
+                    mPrefs.edit().putString("cookie", c).remove("cookie_enc").apply();
+            }
+        }
+        try { nativeSetCookie(c); } catch (Throwable t) { Log.w(TAG, "setCookie: " + t); }
     }
     public void logout() { saveCookie(""); if (mLangView != null) mLangView.invalidate(); }
     public void openCache() { closeLangView(); try { nativeOpenCache(); } catch (Throwable t) { Log.w(TAG, "openCache: " + t); } }

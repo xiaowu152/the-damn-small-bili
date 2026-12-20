@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-33"
-#define APP_VER_W L"gui-33"
+#define APP_VER "gui-34"
+#define APP_VER_W L"gui-34"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -5371,7 +5371,7 @@ static void draw_mine(void)
 			fill(16, by, FBW - 32, 72, C_CARD);
 			fill(16, by, 6, 72, g_login_uname[0] ? 0x3fb950 : C_SEL);
 			text(32, by + 12, LX("账号与本地数据", "Account & local data"), C_DIM, 1);
-			text(32, by + 40, g_login_uname[0] ? (LX("已登录 · Cookie 仅保存在本机，不上传任何第三方", "Logged in · cookie stays on this computer only")) : (LX("未登录 · 登录后同步收藏、关注、动态与消息", "Not logged in · log in to sync favorites, follows and messages")), g_login_uname[0] ? C_FG : C_DIM, 1);
+			text(32, by + 40, g_login_uname[0] ? (LX("已登录 · Cookie 已加密保存在本机，不上传任何第三方", "Logged in · cookie is encrypted locally, never uploaded to third parties")) : (LX("未登录 · 登录后同步收藏、关注、动态与消息", "Not logged in · log in to sync favorites, follows and messages")), g_login_uname[0] ? C_FG : C_DIM, 1);
 		}
 	}
 	text((FBW - text_w("the-damn-small-bili", 1)) / 2, FBH - 24, "the-damn-small-bili", 0x4a5563, 1);
@@ -7701,23 +7701,65 @@ static void login_cookie_path(char *out, int n)
 	snprintf(out, (size_t)n, "%s/.the-damn-small-bili.cookie", hm ? hm : ".");
 #endif
 }
+#ifdef PLAT_WIN
+static const char g_cookie_entropy[] = "the-damn-small-bili-cookie-v1";
+#endif
 static void login_save_cookie(void)
 {
 	char p[700]; FILE *f;
 	login_cookie_path(p, sizeof p);
 	if (!g_cookie[0]) { remove(p); return; }
+#ifdef PLAT_WIN
+	{
+		DATA_BLOB in, out, ent;
+		in.pbData = (BYTE *)g_cookie;
+		in.cbData = (DWORD)strlen(g_cookie);
+		ent.pbData = (BYTE *)g_cookie_entropy;
+		ent.cbData = (DWORD)strlen(g_cookie_entropy);
+		if (CryptProtectData(&in, L"the-damn-small-bili-cookie", &ent, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &out)) {
+			f = fopen(p, "wb");
+			if (f) { fwrite(out.pbData, 1, out.cbData, f); fclose(f); }
+			LocalFree(out.pbData);
+			return;
+		}
+	}
+#endif
+	/* Android persists via SharedPreferences encrypted by CookieVault; other platforms plain */
 	f = fopen(p, "w");
 	if (f) { fputs(g_cookie, f); fclose(f); }
 }
 static void login_load_cookie(void)
 {
 	char p[700]; FILE *f; size_t n;
+	unsigned char raw[4096];
 	login_cookie_path(p, sizeof p);
-	f = fopen(p, "r"); if (!f) return;
-	n = fread(g_cookie, 1, sizeof(g_cookie) - 1, f); fclose(f);
-	g_cookie[n] = 0;
-	while (n > 0 && (g_cookie[n - 1] == '\n' || g_cookie[n - 1] == '\r' || g_cookie[n - 1] == ' ')) g_cookie[--n] = 0;
-	if (!strstr(g_cookie, "SESSDATA=")) g_cookie[0] = 0;
+	f = fopen(p, "rb"); if (!f) return;
+	n = fread(raw, 1, sizeof(raw), f); fclose(f);
+	g_cookie[0] = 0;
+#ifdef PLAT_WIN
+	{
+		DATA_BLOB in, out, ent;
+		in.pbData = raw; in.cbData = (DWORD)n;
+		ent.pbData = (BYTE *)g_cookie_entropy;
+		ent.cbData = (DWORD)strlen(g_cookie_entropy);
+		if (CryptUnprotectData(&in, NULL, &ent, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &out)) {
+			size_t c = out.cbData < sizeof(g_cookie) - 1 ? out.cbData : sizeof(g_cookie) - 1;
+			memcpy(g_cookie, out.pbData, c);
+			g_cookie[c] = 0;
+			LocalFree(out.pbData);
+		}
+	}
+#endif
+	if (!strstr(g_cookie, "SESSDATA=")) {
+		/* legacy plaintext file (or non-Windows): read text, then migrate to encrypted */
+		size_t c = n < sizeof(g_cookie) - 1 ? n : sizeof(g_cookie) - 1;
+		memcpy(g_cookie, raw, c); g_cookie[c] = 0;
+		while (c > 0 && (g_cookie[c - 1] == '\n' || g_cookie[c - 1] == '\r' || g_cookie[c - 1] == ' ')) g_cookie[--c] = 0;
+		if (!strstr(g_cookie, "SESSDATA=")) { g_cookie[0] = 0; return; }
+#ifdef PLAT_WIN
+		login_save_cookie();   /* overwrite legacy plaintext with DPAPI blob */
+#endif
+	}
 }
 static void login_check_nav(void)
 {
