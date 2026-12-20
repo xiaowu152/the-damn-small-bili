@@ -517,3 +517,12 @@ Windows 与 Android 版本号同步 gui-30；Windows SHA1+嵌套 SHA256 双签 x
 EXE 873,688 B MD5 ea729131d24289fa12d50547b4e7a699 SHA256 1a9ffa594a1137a0b2c167777d878b5110d1d1a2b40c7a8e898e2438740dbbb9
 Setup 528,551 B MD5 dbdaa279eb1a8abd74775332f9db86e1 SHA256 1720d5a5bb33360fbb1b9e2e7ff565a956a3153a999e5c83f4a8c177f46ed55e
 APK 828,000 B MD5 5a657f683c91373fad1b703c17b47668 SHA256 156a3d1cb47a140fa192e868996f0fe8c4d34e94cdd0442759e5422a2092f68a
+
+=== gui-31 (2026-12-20) ===
+修复 gui-30 播放无声：gui-30 解析超时收紧后，部分视频落到 WBI/普通 playurl 返回的 DASH 线路（视频轨与音频轨分离），Windows 只播放了 video URL，导致有画面无声音。
+播放解析：Windows 在 html5-first 之后优先追加 fnval=1 的 muxed mp4/flv（durl 自带音轨）线路，减少进入 DASH 的概率。
+DASH 音轨：回环代理支持双路目标（视频 /stream.mp4、音频 /audio）；DirectShow 检测到主视频流无音轨时，把独立音频 URL 作为第二个 LAV Splitter Source 接入同一滤镜图并渲染音频树（IBasicAudio 控制静音，IMediaSeeking 同步 seek）；若 DS 附加音轨失败，仍把独立音频代理 URL 交给 Media Foundation 音频线程兜底播放；MF 回退路径同样使用独立音频 URL。
+Windows 与 Android 版本号同步 gui-31；Windows SHA1+嵌套 SHA256 双签 xiaowu152，APK 重编签名。
+EXE 876,760 B MD5 e563a8c13bc1c305e6ea222a26b3cc2e SHA256 bf7ddb45d78abc17ecb3a650781c2086ef63a894be9a3c73350e6240e1298525
+Setup 529,751 B MD5 d45c09713d1d893b2f6ec5fdcdb0b9ed SHA256 63f21a8ba707e678a4ad5fb8fc102e2de6380c657369a61ea2c9ea199e17b84b
+APK 828,000 B MD5 1c7446bac6ade12a2756404c2376ecfe SHA256 a545f43e5a8535d0dae824df3e9a70563bdf33b46580c0aa5a492d6da1cecd0d

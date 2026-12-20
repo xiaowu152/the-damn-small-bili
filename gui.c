@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-30"
-#define APP_VER_W L"gui-30"
+#define APP_VER "gui-31"
+#define APP_VER_W L"gui-31"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -6657,6 +6657,17 @@ static char *play_urls(const char *bvid, long long cid_want, char **aurl_out)
 		diag_add("html5-first", play);
 		free(play);
 	} else diag_add("html5-first", NULL);
+	if (PLAY_ABORT()) { diag_add("cancelled", NULL); return NULL; }
+	/* prefer another muxed mp4/flv (durl contains audio) before DASH fallbacks */
+	snprintf(url, sizeof(url), "https://api.bilibili.com/x/player/playurl?bvid=%s&cid=%lld&qn=%d&fnval=1&fnver=0&fourk=1", bvid, cid, g_qn);
+	play = api_get_ua(url, UA_D);
+	if (PLAY_ABORT()) { if (play) free(play); diag_add("cancelled", NULL); return NULL; }
+	if (play) {
+		v = parse_play_json(play, aurl_out);
+		if (v) { free(play); g_play_diag[0] = 0; return v; }
+		diag_add("fnval1-first", play);
+		free(play);
+	} else diag_add("fnval1-first", NULL);
 #endif
 
 	/* 1: wbi signed call (normal) */
@@ -8716,7 +8727,10 @@ static volatile int g_px_run;
 static SOCKET g_px_listen = INVALID_SOCKET;
 static int g_px_port;
 static char g_px_host[200], g_px_path[2200];
+static char g_px_ahost[200], g_px_apath[2200];
 static int g_px_tls, g_px_port_up;
+static int g_px_atls, g_px_aport_up;
+static volatile int g_px_ahave;
 static int g_px_err;
 
 static void to_w(const char *s, wchar_t *out, int n)
@@ -8725,18 +8739,30 @@ static void to_w(const char *s, wchar_t *out, int n)
 	out[n - 1] = 0;
 }
 
-static int px_parse_url(const char *u)
+static int px_parse_into(const char *u, char *host, size_t hn, char *path, size_t pn, int *tls, int *portup)
 {
 	const char *p;
-	g_px_tls = 0; g_px_port_up = 80;
-	if (!strncmp(u, "https://", 8)) { g_px_tls = 1; g_px_port_up = 443; u += 8; }
+	*tls = 0; *portup = 80;
+	if (!strncmp(u, "https://", 8)) { *tls = 1; *portup = 443; u += 8; }
 	else if (!strncmp(u, "http://", 7)) u += 7;
 	else return -1;
 	p = strchr(u, '/');
 	if (!p) return -1;
-	if ((size_t)(p - u) >= sizeof(g_px_host)) return -1;
-	memcpy(g_px_host, u, (size_t)(p - u)); g_px_host[p - u] = 0;
-	snprintf(g_px_path, sizeof(g_px_path), "%s", p);
+	if ((size_t)(p - u) >= hn) return -1;
+	memcpy(host, u, (size_t)(p - u)); host[p - u] = 0;
+	snprintf(path, pn, "%s", p);
+	return 0;
+}
+static int px_parse_url(const char *u)
+{
+	return px_parse_into(u, g_px_host, sizeof g_px_host, g_px_path, sizeof g_px_path, &g_px_tls, &g_px_port_up);
+}
+static int px_set_audio(const char *u)
+{
+	g_px_ahave = 0;
+	if (!u || !u[0]) return 0;
+	if (px_parse_into(u, g_px_ahost, sizeof g_px_ahost, g_px_apath, sizeof g_px_apath, &g_px_atls, &g_px_aport_up) != 0) return -1;
+	g_px_ahave = 1;
 	return 0;
 }
 
@@ -8864,7 +8890,7 @@ static void px_gt_page(SOCKET c)
 static void px_serve(SOCKET c)
 {
 	char req[8192], range[300], hb[1024];
-	int n = 0;
+	int n = 0, is_audio = 0;
 	HINTERNET ses = NULL, con = NULL, rq = NULL;
 	DWORD status = 0, sl = sizeof(status), pol = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
 
@@ -8918,7 +8944,10 @@ static void px_serve(SOCKET c)
 		}
 		if (!strncmp(p, "/vclose", 7)) { sms_log("vclose"); g_verify_closed = 1; px_local_reply(c, 200, "text/plain", "ok", 2); return; }
 		if (!strncmp(p, "/favicon.ico", 12)) { px_local_reply(c, 404, "text/plain", "no", 2); return; }
-		if (!g_px_host[0]) { px_local_reply(c, 404, "text/plain", "no", 2); return; }
+		if (!strncmp(p, "/audio", 6)) {
+			if (!g_px_ahave || !g_px_ahost[0]) { px_local_reply(c, 404, "text/plain", "no", 2); return; }
+			is_audio = 1;
+		} else if (!g_px_host[0]) { px_local_reply(c, 404, "text/plain", "no", 2); return; }
 	}
 	{
 		char *r = strstr(req, "\r\nRange:");
@@ -8937,13 +8966,17 @@ static void px_serve(SOCKET c)
 	if (!ses) { g_px_err = (int)GetLastError(); return; }
 	WinHttpSetTimeouts(ses, 3000, 3000, 5000, 8000);
 	{
+		const char *thost = (is_audio && g_px_ahave) ? g_px_ahost : g_px_host;
+		const char *tpath = (is_audio && g_px_ahave) ? g_px_apath : g_px_path;
+		int ttls = (is_audio && g_px_ahave) ? g_px_atls : g_px_tls;
+		int tport = (is_audio && g_px_ahave) ? g_px_aport_up : g_px_port_up;
 		wchar_t wh[220], wp[2300], whdr[1400];
-		to_w(g_px_host, wh, 220);
-		to_w(g_px_path, wp, 2300);
-		con = WinHttpConnect(ses, wh, (BILI_HTTP_PORT)g_px_port_up, 0);
+		to_w(thost, wh, 220);
+		to_w(tpath, wp, 2300);
+		con = WinHttpConnect(ses, wh, (BILI_HTTP_PORT)tport, 0);
 		if (!con) g_px_err = (int)GetLastError();
 		if (con) rq = WinHttpOpenRequest(con, L"GET", wp, NULL, NULL,
-				NULL, g_px_tls ? WINHTTP_FLAG_SECURE : 0);
+				NULL, ttls ? WINHTTP_FLAG_SECURE : 0);
 		if (con && !rq) g_px_err = (int)GetLastError();
 		if (rq) {
 			WinHttpSetOption(rq, WINHTTP_OPTION_REDIRECT_POLICY, &pol, sizeof(pol));
@@ -9047,7 +9080,10 @@ static HANDLE g_px_th;
 
 static int px_start(const char *vurl)
 {
-	if (vurl && px_parse_url(vurl) != 0) return -1;
+	if (vurl) {
+		if (px_parse_url(vurl) != 0) return -1;
+		px_set_audio(NULL);
+	}
 	if (!g_px_host[0]) snprintf(g_px_host, sizeof g_px_host, "%s", "www.bilibili.com");
 	if (g_px_listen != INVALID_SOCKET && g_px_port) return 0;
 	g_px_port = 0;
@@ -9063,6 +9099,7 @@ static int px_start(const char *vurl)
 
 static void px_stop(void)
 {
+	g_px_ahave = 0;
 	g_px_run = 0;
 	if (g_px_th) { WaitForSingleObject(g_px_th, 1500); CloseHandle(g_px_th); g_px_th = NULL; }
 	g_px_listen = INVALID_SOCKET; g_px_port = 0;
@@ -10752,13 +10789,15 @@ static void ply_subs(double sec)
    (decoder missing, connect fails, etc.) the caller silently falls back to Media Foundation. */
 static const CLSID CLSID_DsGrabber = {0xc1f400a0,0x3f08,0x11d3,{0x9f,0x0b,0x00,0x60,0x08,0x03,0x9e,0x37}};
 static const CLSID CLSID_DsNullRenderer = {0xc1f400a4,0x3f08,0x11d3,{0x9f,0x0b,0x00,0x60,0x08,0x03,0x9e,0x37}};
+static const CLSID CLSID_LavSplitterSource = { 0xB98D13E7, 0x55DB, 0x4385, { 0xA3, 0x3D, 0x09, 0xFD, 0x1B, 0xA2, 0x63, 0x38 } };
 
 typedef struct {
 	IGraphBuilder *gb;
 	IMediaControl *mc;
 	IMediaSeeking *ms;
 	IMediaEvent *me;
-	IBaseFilter *src, *grab, *nullr;
+	IBaseFilter *src, *grab, *nullr, *asrc;
+	IMediaSeeking *ams;
 	ISampleGrabber *sg;
 	ISampleGrabberCB cb;
 	HANDLE ev_ready, ev_free;
@@ -10775,6 +10814,7 @@ static int g_ds_live_audio;
 static int g_ds_own_audio;   /* graph renders audio itself (live / streamed VOD) */
 static IBasicAudio *g_ds_basic_audio;
 static int g_ds_audio_ok;
+static wchar_t g_ds_aurl[512];   /* separate DASH audio URL (through localhost proxy) */
 static int g_ds_vol_have;
 static long g_ds_orig_vol;
 static char g_ds_diag[420];
@@ -10882,6 +10922,8 @@ static void ds_cleanup(void)
 	if (g_ds.mc) g_ds.mc->lpVtbl->Release(g_ds.mc);
 	if (g_ds.nullr) g_ds.nullr->lpVtbl->Release(g_ds.nullr);
 	if (g_ds.grab) g_ds.grab->lpVtbl->Release(g_ds.grab);
+	if (g_ds.ams) g_ds.ams->lpVtbl->Release(g_ds.ams);
+	if (g_ds.asrc) { if (g_ds.gb) g_ds.gb->lpVtbl->RemoveFilter(g_ds.gb, g_ds.asrc); g_ds.asrc->lpVtbl->Release(g_ds.asrc); }
 	if (g_ds.src) g_ds.src->lpVtbl->Release(g_ds.src);
 	if (g_ds.gb) g_ds.gb->lpVtbl->Release(g_ds.gb);
 	if (g_ds.ev_ready) CloseHandle(g_ds.ev_ready);
@@ -10975,6 +11017,54 @@ static int ds_render_live_audio(IPin *vpin)
 	return done ? 1 : 0;
 }
 
+static int ds_open_extra_audio(void)
+{
+	IBaseFilter *af = NULL;
+	IFileSourceFilter *fsf = NULL;
+	IPin *apin = NULL;
+	HRESULT hr;
+	if (!g_ds.gb || !g_ds_aurl[0]) return 0;
+	hr = CoCreateInstance(&CLSID_LavSplitterSource, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&af);
+	if (FAILED(hr) || !af) return 0;
+	if (FAILED(g_ds.gb->lpVtbl->AddFilter(g_ds.gb, af, L"lavasrc"))) { af->lpVtbl->Release(af); return 0; }
+	if (FAILED(af->lpVtbl->QueryInterface(af, &IID_IFileSourceFilter, (void **)&fsf)) || !fsf) { goto fail; }
+	hr = fsf->lpVtbl->Load(fsf, g_ds_aurl, NULL);
+	fsf->lpVtbl->Release(fsf); fsf = NULL;
+	if (FAILED(hr)) goto fail;
+	apin = ds_pick_out_by_name(af, L"audio");
+	if (!apin) {
+		IEnumPins *ae = NULL; ULONG ag = 0;
+		if (SUCCEEDED(af->lpVtbl->EnumPins(af, &ae)) && ae) {
+			while (ae->lpVtbl->Next(ae, 1, &apin, &ag) == S_OK && ag) {
+				PIN_INFO api;
+				int outpin = 0;
+				if (SUCCEEDED(apin->lpVtbl->QueryPinInfo(apin, &api))) {
+					outpin = (api.dir == PINDIR_OUTPUT);
+					if (api.pFilter) api.pFilter->lpVtbl->Release(api.pFilter);
+				}
+				if (outpin) break;
+				apin->lpVtbl->Release(apin); apin = NULL;
+			}
+			ae->lpVtbl->Release(ae);
+		}
+	}
+	if (!apin) goto fail;
+	hr = g_ds.gb->lpVtbl->Render(g_ds.gb, apin);
+	apin->lpVtbl->Release(apin); apin = NULL;
+	if (FAILED(hr)) goto fail;
+	if (SUCCEEDED(af->lpVtbl->QueryInterface(af, &IID_IMediaSeeking, (void **)&g_ds.ams)) && g_ds.ams) {
+		/* optional: helps seek sync with the second source */
+	}
+	g_ds.asrc = af;
+	return 1;
+fail:
+	if (apin) apin->lpVtbl->Release(apin);
+	if (fsf) fsf->lpVtbl->Release(fsf);
+	g_ds.gb->lpVtbl->RemoveFilter(g_ds.gb, af);
+	af->lpVtbl->Release(af);
+	return 0;
+}
+
 static int ds_try_open_sub(const wchar_t *wpath, int nv12)
 {
 	HRESULT hr;
@@ -11001,9 +11091,8 @@ static int ds_try_open_sub(const wchar_t *wpath, int nv12)
 	if (g_ds_live_audio || g_ds_own_audio) {
 		/* net streams: explicitly open through LAV Splitter Source, it handles
 		   http-flv / hls URLs directly; fall back to the generic source filter */
-		static const CLSID clsid_lav_src = { 0xB98D13E7, 0x55DB, 0x4385, { 0xA3, 0x3D, 0x09, 0xFD, 0x1B, 0xA2, 0x63, 0x38 } };
 		IBaseFilter *lf = NULL;
-		hr = CoCreateInstance(&clsid_lav_src, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&lf);
+		hr = CoCreateInstance(&CLSID_LavSplitterSource, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&lf);
 		if (FAILED(hr) || !lf) {
 			ds_diag("LAV Splitter Source not registered: CoCreate hr=0x%08lX", (unsigned long)hr);
 		} else {
@@ -11085,8 +11174,11 @@ static int ds_try_open_sub(const wchar_t *wpath, int nv12)
 	hr = g_ds.gb->lpVtbl->Connect(g_ds.gb, gout, nin);
 	if (FAILED(hr)) { hr = g_ds.gb->lpVtbl->ConnectDirect(g_ds.gb, gout, nin, NULL); if (FAILED(hr)) { ds_diag("Connect grabber->null hr=0x%08lX", (unsigned long)hr); goto fail; } }
 	if (g_ds_live_audio || g_ds_own_audio) {
-		/* net mode: also render the audio pin so sound comes from the graph */
+		/* net mode: also render the audio pin so sound comes from the graph;
+		   DASH fallback is video-only, so attach the separate audio URL as a
+		   second LAV source into the same graph */
 		g_ds_audio_ok = ds_render_live_audio(vp);
+		if (!g_ds_audio_ok && g_ds_own_audio && g_ds_aurl[0]) g_ds_audio_ok = ds_open_extra_audio();
 	}
 	ZeroMemory(&mtc, sizeof mtc);
 	if (SUCCEEDED(g_ds.sg->lpVtbl->GetConnectedMediaType(g_ds.sg, &mtc))) {
@@ -11188,6 +11280,10 @@ static void ds_seek(LONGLONG pos)
 		LONGLONG p = pos;
 		g_ds.ms->lpVtbl->SetPositions(g_ds.ms, &p, AM_SEEKING_AbsolutePositioning, NULL, AM_SEEKING_NoPositioning);
 	}
+	if (g_ds.ams) {
+		LONGLONG p = pos;
+		g_ds.ams->lpVtbl->SetPositions(g_ds.ams, &p, AM_SEEKING_AbsolutePositioning, NULL, AM_SEEKING_NoPositioning);
+	}
 	if (g_ds.mc) g_ds.mc->lpVtbl->Run(g_ds.mc);
 }
 
@@ -11216,7 +11312,7 @@ static void progress_finish(LONGLONG cur, LONGLONG dur)
 }
 #endif
 
-static int win_ds_play(const wchar_t *wpath)
+static int win_ds_play(const wchar_t *wpath, const wchar_t *waudio)
 {
 	PlyUi u; MSG msg;
 	ULONGLONG t0; LONGLONG base = -1; ULONGLONG due = 0;
@@ -11232,7 +11328,7 @@ static int win_ds_play(const wchar_t *wpath)
 	basef = (unsigned char *)malloc(fsz);
 	if (!basef) { ds_cleanup(); return -1; }
 	g_mf_nv12 = g_ds.nv12;
-	if (!g_ds_own_audio || !g_ds_audio_ok) aud_start(wpath);
+	if (!g_ds_own_audio || !g_ds_audio_ok) aud_start((waudio && waudio[0]) ? waudio : wpath);
 	{
 		IBasicAudio *ba = NULL;
 		if (g_ds_own_audio && g_ds_audio_ok && g_ds.gb && SUCCEEDED(g_ds.gb->lpVtbl->QueryInterface(g_ds.gb, &IID_IBasicAudio, (void **)&ba)) && ba) {
@@ -11979,36 +12075,46 @@ static void live_open(int idx)
 }
 
 /* returns 0 when it played (or ended), 2 when quality was changed (re-resolve+replay), -1 on failure */
-static int win_ds_stream_play(const char *url, int *opened_out)
+static int win_ds_stream_play(const char *url, const char *aurl, int *opened_out)
 {
-	char local[160];
-	wchar_t wurl[256];
-	int rc;
+	char local[160], alocal[160];
+	wchar_t wurl[256], waurl[256];
+	int has_a = 0, rc;
 	if (opened_out) *opened_out = 0;
 	px_stop();
 	if (!url || !url[0] || px_start(url) != 0) return -1;
+	if (aurl && aurl[0]) {
+		px_set_audio(aurl);
+		snprintf(alocal, sizeof alocal, "http://127.0.0.1:%d/audio", g_px_port);
+		to_w(alocal, waurl, 256);
+		has_a = 1;
+	}
 	snprintf(local, sizeof local, "http://127.0.0.1:%d/stream.mp4", g_px_port);
 	to_w(local, wurl, 256);
+	if (has_a) wcsncpy(g_ds_aurl, waurl, 511), g_ds_aurl[511] = 0;
+	else g_ds_aurl[0] = 0;
 	g_ds_own_audio = 1;
 	if (ds_open(wurl) != 0) {
 		g_ds_own_audio = 0;
+		g_ds_aurl[0] = 0;
 		px_stop();
 		return -1;
 	}
+	g_ds_aurl[0] = 0;
 	if (opened_out) *opened_out = 1;
-	rc = win_ds_play(wurl);
+	rc = win_ds_play(wurl, has_a ? waurl : NULL);
 	if (g_ds_basic_audio) { g_ds_basic_audio->lpVtbl->Release(g_ds_basic_audio); g_ds_basic_audio = NULL; }
 	g_ds_own_audio = 0;
 	px_stop();
 	return rc;
 }
 
-static int win_mf_play(const char *vurl)
+static int win_mf_play(const char *vurl, const char *aurl)
 {
 	IMFSourceReader *rd = NULL;
 	HRESULT hr = 0, hr1 = 0, hr2 = 0;
-	char curl[128], dg[400], tpath[MAX_PATH + 32];
-	wchar_t wurl[128], wpath[MAX_PATH + 32];
+	char curl[128], alocal[160], dg[400], tpath[MAX_PATH + 32];
+	wchar_t wurl[128] = {0}, waurl[256] = {0}, wpath[MAX_PATH + 32];
 	int vw = 0, vh = 0, stride = 0, rc = 0, tmpfile_used = 0, temp_is_tmp = 0;
 	ULONGLONG t0, due = 0;
 	LONGLONG base = -1, old_base = 0;
@@ -12036,7 +12142,7 @@ static int win_mf_play(const char *vurl)
 		g_ply_local = 1;
 		MultiByteToWideChar(CP_ACP, 0, vurl + 5, -1, wpath, MAX_PATH + 32);
 		tmpfile_used = 1;
-		if (ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath); }
+		if (ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath, NULL); }
 		hr1 = mf_try_open(wpath, &rd);
 		snprintf(dg, sizeof(dg), "local file open hr=0x%08lX", (unsigned long)hr1);
 	} else {
@@ -12048,7 +12154,7 @@ static int win_mf_play(const char *vurl)
 				CloseHandle(hf);
 				if (sz > 50000) {
 					MultiByteToWideChar(CP_ACP, 0, cpath, -1, wpath, MAX_PATH + 32);
-					if (ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath); }
+					if (ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath, NULL); }
 					hr1 = mf_try_open(wpath, &rd);
 					if (rd) tmpfile_used = 1;   /* cached file: keep it, audio from it */
 				}
@@ -12063,7 +12169,7 @@ static int win_mf_play(const char *vurl)
 		int opened = 0;
 		int drc;
 		g_resume_ms = resume_ms;
-		drc = win_ds_stream_play(vurl, &opened);
+		drc = win_ds_stream_play(vurl, aurl, &opened);
 		if (opened) return drc;
 		g_resume_ms = 0;
 		snprintf(dg, sizeof(dg), "ds stream open fail: %s", g_ds_diag[0] ? g_ds_diag : "n/a");
@@ -12074,6 +12180,11 @@ static int win_mf_play(const char *vurl)
 		if (px_start(vurl) == 0) {
 			snprintf(curl, sizeof(curl), "http://127.0.0.1:%d/s.m4s", g_px_port);
 			to_w(curl, wurl, 128);
+			if (aurl && aurl[0]) {
+				px_set_audio(aurl);
+				snprintf(alocal, sizeof alocal, "http://127.0.0.1:%d/audio", g_px_port);
+				to_w(alocal, waurl, 256);
+			}
 			hr2 = mf_try_open(wurl, &rd);
 			hr = hr2;
 			snprintf(dg + strlen(dg), sizeof(dg) - strlen(dg), " | px http hr=0x%08lX pxerr=%d", (unsigned long)hr2, g_px_err);
@@ -12086,7 +12197,9 @@ static int win_mf_play(const char *vurl)
 	mf_geom(rd, &vw, &vh, &stride);
 	u.dur = mf_duration(rd);
 	basef = malloc(fsz);
-	aud_start(tmpfile_used ? wpath : wurl);
+	if (tmpfile_used) aud_start(wpath);
+	else if (aurl && aurl[0] && waurl[0]) aud_start(waurl);
+	else aud_start(wurl);
 	if (resume_ms > 3000 && (u.dur <= 0 || resume_ms * 10000LL < u.dur - 10000000LL)) {
 		PROPVARIANT pv;
 		LONGLONG sp = (LONGLONG)resume_ms * 10000LL;
@@ -12239,7 +12352,7 @@ static void play_cached(int i)
 	text(20, FBH / 2 - 20, TR(S_RESOLVE), C_DIM, 2);
 	bak_present();
 	snprintf(cmd, sizeof cmd, "FILE:%s", c->path);
-	mr = win_mf_play(cmd);
+	mr = win_mf_play(cmd, NULL);
 	if (mr == 3) {
 		Item dit;
 		memset(&dit, 0, sizeof dit);
@@ -12351,7 +12464,7 @@ static int play_item(Item *it)
 			fill(0, 0, FBW, FBH, 0x000000);
 			text(20, FBH / 2 - 20, TR(S_LOADING), C_DIM, 2);
 			bak_present();
-			mr = win_mf_play(vurl);
+			mr = win_mf_play(vurl, aurl);
 			if (mr == 2) {
 				/* quality switched from the overlay: resolve again and replay */
 				free(vurl); vurl = NULL; free(aurl); aurl = NULL;
