@@ -5038,6 +5038,24 @@ static void open_space_url(void)
 
 static void mine_do_logout(void)
 {
+	/* tell passport to revoke this session before dropping local cookie */
+#ifndef PLAT_ANDROID
+	{
+		const char *ck = strstr(g_cookie, "bili_jct=");
+		if (ck) {
+			char jct[128]; int j = 0;
+			ck += 9;
+			while (ck[j] && ck[j] != ';' && ck[j] != ' ' && j < 120) { jct[j] = ck[j]; j++; }
+			jct[j] = 0;
+			if (j) {
+				char body[180], *r;
+				snprintf(body, sizeof body, "biliCSRF=%s", jct);
+				r = api_post("https://passport.bilibili.com/login/exit/v2", body, NULL);
+				if (r) free(r);
+			}
+		}
+	}
+#endif
 	g_cookie[0] = 0; login_save_cookie();
 	g_login_uname[0] = 0; g_my_mid = 0;
 	profile_clear();
@@ -8030,7 +8048,7 @@ static void goto_verify(const char *msg, const char *url)
 /* ---- account/password login (sorted appkey sign, optional geetest fields) ---- */
 static char *pw_login_post(const char *capq)
 {
-	struct { char k[24]; char v[720]; int enc; } kv[18];
+	struct { char k[24]; char v[720]; int enc; } kv[24];
 	int nv = 0, i, j;
 	char *d, *resp;
 	char salt[64], key[900], sign[33], b64[300], msg[160];
@@ -8054,10 +8072,13 @@ static char *pw_login_post(const char *capq)
 	url_enc(g_pw_user, user_e, sizeof user_e);
 	url_enc(b64, pass_e, sizeof pass_e);
 	ts = (long)time(NULL);
-#define KV_ADD(K, V, E) do { if (nv < 18) { snprintf(kv[nv].k, sizeof kv[nv].k, "%s", (K)); snprintf(kv[nv].v, sizeof kv[nv].v, "%s", (V)); kv[nv].enc = (E); nv++; } } while (0)
+#define KV_ADD(K, V, E) do { if (nv < 24) { snprintf(kv[nv].k, sizeof kv[nv].k, "%s", (K)); snprintf(kv[nv].v, sizeof kv[nv].v, "%s", (V)); kv[nv].enc = (E); nv++; } } while (0)
 	KV_ADD("appkey", PW_APPKEY, 0);
 	KV_ADD("build", "7680300", 0);
+	KV_ADD("device_name", "the-damn-small-bili", 0);
+	KV_ADD("device_platform", "Windows", 0);
 	KV_ADD("mobi_app", "android", 0);
+	KV_ADD("model", "the-damn-small-bili", 0);
 	KV_ADD("password", pass_e, 1);
 	KV_ADD("platform", "android", 0);
 	{ char t[32]; snprintf(t, sizeof t, "%ld", ts); KV_ADD("ts", t, 0); }
@@ -12815,6 +12836,10 @@ static void draw_play_status(void)
 
 #ifndef PLAT_ANDROID
 /* ---------------- online update from GitHub releases ---------------- */
+#if defined(PLAT_WIN) && (!defined(BILI_SELF_VERIFY) || BILI_SELF_VERIFY)
+static int self_cert_pinned(const WCHAR *path);
+static LONG self_wintrust(const WCHAR *path);
+#endif
 static char g_upd_tag[80], g_upd_name[140], g_upd_asset[160], g_upd_url[900], g_upd_when[48], g_upd_body[4096], g_upd_msg[220];
 static unsigned long long g_upd_size, g_upd_time;
 static int g_upd_ready;
@@ -13265,6 +13290,19 @@ static int update_dl_file(const char *url, const char *path)
 	return rc;
 }
 
+#if !defined(BILI_SELF_VERIFY) || BILI_SELF_VERIFY
+static int update_pkg_signed(const char *path)
+{
+	WCHAR wp[MAX_PATH]; LONG st;
+	if (MultiByteToWideChar(CP_ACP, 0, path, -1, wp, MAX_PATH) <= 0) return 0;
+	if (!self_cert_pinned(wp)) return 0;
+	st = self_wintrust(wp);
+	if (st == 0) return 1;
+	if ((DWORD)st == 0x800B0109UL || (DWORD)st == 0x800B0107UL || (DWORD)st == 0x800B0101UL) return 1; /* pinned self-signed root / clock skew */
+	return 0;
+}
+#endif
+
 static void update_apply(void)
 {
 	char tmpdir[MAX_PATH], newp[MAX_PATH + 80], exe[MAX_PATH], bat[MAX_PATH + 80], cmd[MAX_PATH * 2 + 160];
@@ -13289,6 +13327,14 @@ static void update_apply(void)
 		g_upd_ready = 0;
 		return;
 	}
+#if !defined(BILI_SELF_VERIFY) || BILI_SELF_VERIFY
+	if (!update_pkg_signed(newp)) {
+		DeleteFileA(newp);
+		snprintf(g_upd_msg, sizeof g_upd_msg, LX("更新包签名校验失败，已取消更新；请从官方仓库重新下载。", "Update package signature check failed; update cancelled. Download again from the official repo."));
+		g_upd_ready = 0;
+		return;
+	}
+#endif
 	if (!GetModuleFileNameA(NULL, exe, MAX_PATH)) { snprintf(g_upd_msg, sizeof g_upd_msg, "%s", LX("无法获取当前 exe 路径", "Cannot get current exe path")); g_upd_ready = 0; return; }
 	f = fopen(bat, "wb");
 	if (!f) { snprintf(g_upd_msg, sizeof g_upd_msg, "%s", LX("无法写入更新脚本", "Cannot write update script")); g_upd_ready = 0; return; }

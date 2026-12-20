@@ -568,3 +568,13 @@ Windows 与 Android 版本号同步 gui-36；Windows SHA1+嵌套 SHA256 双签 x
 Windows EXE 883,456 B MD5 aacd4bec05673e7ce10673588b65eacf SHA256 75dfcbf06555f0fd4a9116e6973b6696cc78931db0b1ce12d84f4cff66f739f4
 Setup 533,514 B MD5 d85a174010ee7cf02e4e7560c57faf43 SHA256 d68840697f6591ad3acce833672a63fae6a3b57847b0c6b27d5a14bb3e917724
 APK 828,000 B MD5 3cfb97aa4a72f91fecb10e4c27235912 SHA256 cc041b613962742562cfec0a6a2ef69fa7246794b5aa24d6296456ffac683a7b
+
+=== gui-36 正式版 (2026-12-20) ===
+正式发布 gui-36：合并封面缩略图红蓝通道修复、在线更新国内默认 GH Proxy + 主备回退 + 5 秒总超时、安装器先检测可用 DirectShow 解码器（LAV/ffdshow CLSID，检测到则跳过 LAV 推荐页）。
+在线更新验签：下载的新 exe 在替换前校验 Authenticode 签名者证书指纹必须匹配内置 xiaowu 证书（WinVerifyTrust 验签），防止下载到被替换的更新包；启动自校验保持开启。
+账号密码登录补充 device_name/model = the-damn-small-bili、device_platform=Windows，让 B 站设备管理能识别为小哔哩客户端（扫码/短信仍走网页端 passport 接口，会显示为网页端/Chrome）。
+退出登录在 Windows 上先调用 passport /login/exit/v2 注销服务端会话，再清除本地 DPAPI Cookie；Android 仅清本地（避免主线程网络限制）。
+Windows 与 Android 版本号同步 gui-36；Windows SHA1+嵌套 SHA256 双签 xiaowu152，APK 重编签名。
+Windows EXE 884,992 B MD5 c1655d17226536a5fbfd9435913a6450 SHA256 4a077ceb078c737589032df093dc63971bf4df293c27fac2b5245b5fc30f44db
+Setup 533,961 B MD5 a407e21908327bbe75373a45d44961e3 SHA256 fe6a55df86d95ac4b718ce35fb174c45206c2dbc18b23b04dedc291a724046bc
+APK 828,000 B MD5 c4810ae2445f77d6d25e587f706a3bf3 SHA256 9a022b82bd17f11f9bfa0fec52c2de18afc4dd9ba5c9a4702b4910ad4531040e
