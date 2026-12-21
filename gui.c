@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-45"
-#define APP_VER_W L"gui-45"
+#define APP_VER "gui-46"
+#define APP_VER_W L"gui-46"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -4813,7 +4813,7 @@ static void msg_fmt_time(long long ts, char *out, int n)
 	snprintf(out, (size_t)n, "%02d-%02d %02d:%02d", tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min);
 }
 
-static void im_rich_text(const char *raw, char *out, int cap)
+static void im_rich_text_d(const char *raw, char *out, int cap, int depth)
 {
 	const char *p = raw;
 	size_t used = 0;
@@ -4821,7 +4821,11 @@ static void im_rich_text(const char *raw, char *out, int cap)
 	if (!raw || !raw[0] || !cap) return;
 	if (raw[0] == '{') {
 		char *t = jstr(raw, "content", 0);
-		if (t) { snprintf(out, (size_t)cap, "%s", t); free(t); }
+		if (t) {
+			if (t[0] == '{' || t[0] == '[') { if (depth < 4) im_rich_text_d(t, out, cap, depth + 1); else snprintf(out, (size_t)cap, "%s", t); }
+			else snprintf(out, (size_t)cap, "%s", t);
+			free(t);
+		}
 		return;
 	}
 	if (raw[0] == '[') {
@@ -4843,6 +4847,30 @@ static void im_rich_text(const char *raw, char *out, int cap)
 	snprintf(out, (size_t)cap, "%s", raw);
 }
 
+static void im_rich_text(const char *raw, char *out, int cap)
+{
+	im_rich_text_d(raw, out, cap, 0);
+}
+
+static int im_raw_is_sys(const char *raw)
+{
+	char buf[600];
+	int d;
+	if (!raw) return 0;
+	for (d = 0; d < 3; d++) {
+		if (raw[0] == '[') return 1;
+		if (raw[0] != '{') return 0;
+		{
+			char *t = jstr(raw, "content", 0);
+			if (!t) return 0;
+			snprintf(buf, sizeof buf, "%s", t);
+			free(t);
+			raw = buf;
+		}
+	}
+	return raw[0] == '[';
+}
+
 static void im_msg_text(int mt, int status, const char *raw, char *out, int cap)
 {
 	out[0] = 0;
@@ -4850,8 +4878,9 @@ static void im_msg_text(int mt, int status, const char *raw, char *out, int cap)
 	if (status == 1) { snprintf(out, (size_t)cap, "%s", LX("[已撤回]", "[recalled]")); return; }
 	if (!raw) raw = "";
 	if (mt == 1 || mt == 5 || mt == 12 || mt == 13 || mt == 18) {
-		if (raw[0] == '{' || raw[0] == '[') im_rich_text(raw, out, cap);
-		else if (raw[0]) snprintf(out, (size_t)cap, "%s", raw);
+		const char *rp = raw; while (*rp == ' ' || *rp == '\n' || *rp == '\r') rp++;
+		if (rp[0] == '{' || rp[0] == '[') im_rich_text(rp, out, cap);
+		else if (rp[0]) snprintf(out, (size_t)cap, "%s", rp);
 		if (!out[0]) snprintf(out, (size_t)cap, "%s", mt == 5 ? LX("[已撤回]", "[recalled]") : LX("[系统消息]", "[system]"));
 	} else if (mt == 2) snprintf(out, (size_t)cap, "%s", LX("[图片]", "[image]"));
 	else if (mt == 6) snprintf(out, (size_t)cap, "%s", LX("[分享]", "[share]"));
@@ -5087,7 +5116,7 @@ static void im_fetch_history(void)
 				m->ts = jnum(ob, "timestamp", 0);
 				m->mtype = mt; m->status = stt;
 				raw = jstr(ob, "content", 0);
-				m->sys = (raw && raw[0] == '[') || mt == 12 || mt == 13 || mt == 18;
+				m->sys = im_raw_is_sys(raw) || mt == 12 || mt == 13 || mt == 18;
 				im_msg_text(mt, stt, raw, m->text, (int)sizeof m->text);
 				free(raw);
 				if (m->text[0]) n++;
