@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-44"
-#define APP_VER_W L"gui-44"
+#define APP_VER "gui-45"
+#define APP_VER_W L"gui-45"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -4789,7 +4789,7 @@ static char g_sess_banner[120];
 static long long g_chat_talker;
 static int g_chat_stype;
 static char g_chat_name[90];
-typedef struct { long long sender, ts; int mtype, status; char text[420]; } ImMsg;
+typedef struct { long long sender, ts; int mtype, status, sys; char text[420]; } ImMsg;
 static ImMsg g_chat[120];
 static int g_chat_n, g_chat_scroll, g_chat_totalH;
 static char g_chat_banner[140];
@@ -4813,18 +4813,45 @@ static void msg_fmt_time(long long ts, char *out, int n)
 	snprintf(out, (size_t)n, "%02d-%02d %02d:%02d", tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min);
 }
 
+static void im_rich_text(const char *raw, char *out, int cap)
+{
+	const char *p = raw;
+	size_t used = 0;
+	out[0] = 0;
+	if (!raw || !raw[0] || !cap) return;
+	if (raw[0] == '{') {
+		char *t = jstr(raw, "content", 0);
+		if (t) { snprintf(out, (size_t)cap, "%s", t); free(t); }
+		return;
+	}
+	if (raw[0] == '[') {
+		while (*p) {
+			const char *m = strstr(p, "\"text\":");
+			char *t;
+			if (!m) break;
+			t = jstr(m, "text", 0);
+			if (!t) break;
+			if (used + strlen(t) + 1 < (size_t)cap) {
+				size_t l = strlen(t);
+				memcpy(out + used, t, l); used += l; out[used] = 0;
+			}
+			free(t);
+			p = m + 7;
+		}
+		return;
+	}
+	snprintf(out, (size_t)cap, "%s", raw);
+}
+
 static void im_msg_text(int mt, int status, const char *raw, char *out, int cap)
 {
-	char *inner = NULL;
 	out[0] = 0;
 	if (!cap) return;
 	if (status == 1) { snprintf(out, (size_t)cap, "%s", LX("[已撤回]", "[recalled]")); return; }
 	if (!raw) raw = "";
 	if (mt == 1 || mt == 5 || mt == 12 || mt == 13 || mt == 18) {
-		if (raw[0] == '{') inner = jstr(raw, "content", 0);
-		if (inner && inner[0]) snprintf(out, (size_t)cap, "%s", inner);
+		if (raw[0] == '{' || raw[0] == '[') im_rich_text(raw, out, cap);
 		else if (raw[0]) snprintf(out, (size_t)cap, "%s", raw);
-		free(inner);
 		if (!out[0]) snprintf(out, (size_t)cap, "%s", mt == 5 ? LX("[已撤回]", "[recalled]") : LX("[系统消息]", "[system]"));
 	} else if (mt == 2) snprintf(out, (size_t)cap, "%s", LX("[图片]", "[image]"));
 	else if (mt == 6) snprintf(out, (size_t)cap, "%s", LX("[分享]", "[share]"));
@@ -5000,6 +5027,7 @@ static int im_count_lines(const char *s, int maxw)
 
 static int im_row_h(const ImMsg *m)
 {
+	if (m->sys) return im_count_lines(m->text, FBW - 48) * 16 + 16;
 	return 22 + im_count_lines(m->text, FBW - 44) * 16 + 10;
 }
 
@@ -5059,6 +5087,7 @@ static void im_fetch_history(void)
 				m->ts = jnum(ob, "timestamp", 0);
 				m->mtype = mt; m->status = stt;
 				raw = jstr(ob, "content", 0);
+				m->sys = (raw && raw[0] == '[') || mt == 12 || mt == 13 || mt == 18;
 				im_msg_text(mt, stt, raw, m->text, (int)sizeof m->text);
 				free(raw);
 				if (m->text[0]) n++;
@@ -5184,9 +5213,12 @@ static void chat_send_text(const char *txt)
 		cin_focus();
 #endif
 	} else {
-		raw = jstr(js, "message", 0);
-		snprintf(g_chat_banner, sizeof g_chat_banner, "%s(%lld)", raw && raw[0] ? raw : LX("发送失败", "Send failed"), code);
-		free(raw);
+		if (code == 21047) snprintf(g_chat_banner, sizeof g_chat_banner, "%s", LX("对方回复或关注你前，最多只能发1条私信", "Only 1 message until they reply or follow you"));
+		else {
+			raw = jstr(js, "message", 0);
+			snprintf(g_chat_banner, sizeof g_chat_banner, "%s(%lld)", raw && raw[0] ? raw : LX("发送失败", "Send failed"), code);
+			free(raw);
+		}
 	}
 	free(js);
 	(void)ok;
@@ -5318,17 +5350,23 @@ static void draw_chat(void)
 		int rh = im_row_h(m), ln;
 		char meta[80];
 		if (y + rh < 40 || y > FBH - 50) { y += rh; continue; }
-		{
-			time_t tt = (time_t)m->ts; struct tm *tmv = localtime(&tt);
-			snprintf(meta, sizeof meta, "%s  %02d:%02d", m->sender == g_my_mid ? LX("我", "Me") : g_chat_name, tmv ? tmv->tm_hour : 0, tmv ? tmv->tm_min : 0);
-		}
-		text(14, y, meta, m->sender == g_my_mid ? C_ACC : C_DIM, 1);
-		{
-			int lines = im_count_lines(m->text, FBW - 44);
-			int bh = lines * 16 + 8;
-			fill(12, y + 18, FBW - 24, bh, m->sender == g_my_mid ? 0x1d4b78 : C_CARD);
+		if (m->sys) {
+			int lines = im_count_lines(m->text, FBW - 48);
 			ln = lines;
-			text_wrap(18, y + 22, FBW - 40, m->text, C_FG, 1, ln);
+			text_wrap(24, y + 6, FBW - 48, m->text, 0x9a9a9a, 1, ln);
+		} else {
+			{
+				time_t tt = (time_t)m->ts; struct tm *tmv = localtime(&tt);
+				snprintf(meta, sizeof meta, "%s  %02d:%02d", m->sender == g_my_mid ? LX("我", "Me") : g_chat_name, tmv ? tmv->tm_hour : 0, tmv ? tmv->tm_min : 0);
+			}
+			text(14, y, meta, m->sender == g_my_mid ? C_ACC : C_DIM, 1);
+			{
+				int lines = im_count_lines(m->text, FBW - 44);
+				int bh = lines * 16 + 8;
+				fill(12, y + 18, FBW - 24, bh, m->sender == g_my_mid ? 0x1d4b78 : C_CARD);
+				ln = lines;
+				text_wrap(18, y + 22, FBW - 40, m->text, C_FG, 1, ln);
+			}
 		}
 		y += rh;
 	}
