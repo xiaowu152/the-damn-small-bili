@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-47"
-#define APP_VER_W L"gui-47"
+#define APP_VER "gui-48"
+#define APP_VER_W L"gui-48"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1020,6 +1020,7 @@ static volatile int g_net_block;
 static volatile int g_resolve_cancel;
 static volatile int g_resolving;
 static int g_click_stop;
+static unsigned long long g_win_show_tick;
 static DWORD g_ui_tid;
 static int on_ui(void) { return g_ui_tid == 0 || GetCurrentThreadId() == g_ui_tid; }
 static void ui_pump(void);
@@ -1054,7 +1055,10 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 		r->right = r->left + nw; r->bottom = r->top + nh;
 		return TRUE;
 	}
-	case WM_LBUTTONDOWN: { int mx, my; win_mouse(h, lp, &mx, &my);
+	case WM_LBUTTONDOWN: {
+		int mx, my;
+		if (g_win_show_tick && GetTickCount64() - g_win_show_tick < 350) return 0;
+		win_mouse(h, lp, &mx, &my);
 		if (state == ST_PLAY) {
 			g_ply_dn = 1; g_ply_dx = mx; g_ply_dy = my; g_ply_mx = mx; g_ply_my = my;
 			g_down = 1; SetCapture(h); return 0;
@@ -1071,6 +1075,7 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 		break;
 	case WM_LBUTTONUP: {
 		int x, y;
+		if (g_win_show_tick && GetTickCount64() - g_win_show_tick < 350) { if (g_down) { g_down = 0; ReleaseCapture(); } return 0; }
 		win_mouse(h, lp, &x, &y);
 		if (state == ST_PLAY) {
 			if (g_down) { g_down = 0; ReleaseCapture(); }
@@ -1090,6 +1095,7 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 		return 0;
 	}
 	case WM_RBUTTONUP: {
+		if (g_win_show_tick && GetTickCount64() - g_win_show_tick < 350) return 0;
 		if (state == ST_LIST) {
 			int mx, my; win_mouse(h, lp, &mx, &my);
 			g_pending_menu = 2; g_pm_x = mx; g_pm_y = my;
@@ -1247,6 +1253,7 @@ static int bak_open(void)
 	if (!g_wnd) return -1;
 	g_ui_tid = GetCurrentThreadId();
 	ShowWindow(g_wnd, SW_SHOW);
+	g_win_show_tick = GetTickCount64();
 	dc = GetDC(g_wnd);
 	memset(&bi, 0, sizeof bi);
 	bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
