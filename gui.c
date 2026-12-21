@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-43"
-#define APP_VER_W L"gui-43"
+#define APP_VER "gui-44"
+#define APP_VER_W L"gui-44"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -241,7 +241,7 @@ static int g_upd_back;
 static void set_surface(unsigned char *mem, int w, int h)
 { FB = mem; FBW = w; FBH = h; FBPP = 32; FBLN = w * 4; }
 
-enum { ST_LIST, ST_KBD, ST_LOADING, ST_PLAY, ST_LOGIN, ST_VERIFY, ST_DETAIL, ST_COMMENTS, ST_CACHE, ST_HISTORY, ST_PAGES, ST_FOLLOW, ST_DYNAMIC, ST_MSG, ST_MINE, ST_FAV, ST_USER, ST_WATCH, ST_UPDATE, ST_DL, ST_REGION, ST_PGC_HOME, ST_PGC_DETAIL, ST_ART_LIST, ST_ART_VIEW, ST_DYN_DETAIL, ST_DYN_POST };
+enum { ST_LIST, ST_KBD, ST_LOADING, ST_PLAY, ST_LOGIN, ST_VERIFY, ST_DETAIL, ST_COMMENTS, ST_CACHE, ST_HISTORY, ST_PAGES, ST_FOLLOW, ST_DYNAMIC, ST_MSG, ST_CHAT, ST_MINE, ST_FAV, ST_USER, ST_WATCH, ST_UPDATE, ST_DL, ST_REGION, ST_PGC_HOME, ST_PGC_DETAIL, ST_ART_LIST, ST_ART_VIEW, ST_DYN_DETAIL, ST_DYN_POST };
 #define BOTH 48    /* bottom taskbar height */
 static void users_open(long long mid, const char *name, int from);
 static int mine_wide(void);
@@ -356,6 +356,10 @@ static int cm_sub;
 static void cm_close_sub(void);
 static void cin_insert_utf8(const char *s);
 static char *api_post_web(const char *url, const char *body);
+static char *api_post_vc(const char *url, const char *body);
+static void chat_send_text(const char *txt);
+static void im_fetch_sessions(void);
+static void im_back_to_sessions(void);
 static void csrf_get(char *o, size_t n);
 static void tap(int sx, int sy);
 static void ui_swipe(int dy);
@@ -575,7 +579,7 @@ static int32_t android_input(struct android_app *app, AInputEvent *ev)
 			g_down = 1; g_starty = y; g_lasty = y; g_moved = 0;
 		} else if (act == AMOTION_EVENT_ACTION_MOVE) {
 			/* finger follows the list 1:1, every move event is a frame */
-			if (g_down && (state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_PGC_DETAIL || state == ST_ART_LIST || state == ST_ART_VIEW || state == ST_DYN_DETAIL)) {
+			if (g_down && (state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_PGC_DETAIL || state == ST_ART_LIST || state == ST_ART_VIEW || state == ST_DYN_DETAIL || state == ST_MSG || state == ST_CHAT)) {
 				int d = y - g_lasty;
 				if (d) {
 					ui_swipe(d);
@@ -591,7 +595,7 @@ static int32_t android_input(struct android_app *app, AInputEvent *ev)
 					if (rv_state == 1) rv_cancel = 1;      /* drop the pending resolve */
 					else { j_stop_video(); g_playing = 0; state = ST_LIST; }
 				}
-				else if ((state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_PGC_DETAIL || state == ST_ART_LIST || state == ST_ART_VIEW || state == ST_DYN_DETAIL) && (g_moved || abs(y - g_starty) > 12)) { /* already scrolled */ }
+				else if ((state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_PGC_DETAIL || state == ST_ART_LIST || state == ST_ART_VIEW || state == ST_DYN_DETAIL || state == ST_MSG || state == ST_CHAT) && (g_moved || abs(y - g_starty) > 12)) { /* already scrolled */ }
 				else tap(x, y);
 				g_dirty = 1;
 			}
@@ -610,6 +614,7 @@ static int32_t android_input(struct android_app *app, AInputEvent *ev)
 			else if (state == ST_ART_VIEW) state = g_art_view_back ? g_art_view_back : ST_ART_LIST;
 			else if (state == ST_DYN_DETAIL) state = ST_DYNAMIC;
 			else if (state == ST_DYN_POST) { cin_hide(); state = ST_DYNAMIC; }
+			else if (state == ST_CHAT) { cin_hide(); im_back_to_sessions(); }
 			else if (state == ST_PGC_HOME || state == ST_PGC_DETAIL) state = ST_LIST;
 			else if (state == ST_LIST && g_page_mode == 8) state = ST_REGION;
 			else if (state == ST_LIST && g_page_mode == 9) state = ST_PGC_HOME;
@@ -806,7 +811,7 @@ static LRESULT CALLBACK ed_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 	if (id == 5) {
 		if (m == WM_KEYDOWN) {
 			if (wp == VK_RETURN) { cin_submit(); return 0; }
-			if (wp == VK_ESCAPE) { cin_hide(); if (state == ST_COMMENTS) { if (cm_sub) cm_close_sub(); else state = ST_DETAIL; } else if (state == ST_DYN_POST) state = ST_DYNAMIC; return 0; }
+			if (wp == VK_ESCAPE) { cin_hide(); if (state == ST_COMMENTS) { if (cm_sub) cm_close_sub(); else state = ST_DETAIL; } else if (state == ST_DYN_POST) state = ST_DYNAMIC; else if (state == ST_CHAT) { im_back_to_sessions(); } return 0; }
 		}
 		return CallWindowProcW(g_ed_old, h, m, wp, lp);
 	}
@@ -1073,7 +1078,7 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 			g_down = 0;
 			ReleaseCapture();
 			if (g_click_stop) { g_click_stop = 0; return 0; }
-			if ((state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_DYNAMIC || state == ST_MSG || state == ST_PGC_DETAIL || state == ST_ART_LIST || state == ST_ART_VIEW || state == ST_DYN_DETAIL) && abs(y - g_starty) > 40) ui_swipe(y - g_starty);
+			if ((state == ST_LIST || state == ST_COMMENTS || state == ST_HISTORY || state == ST_PAGES || state == ST_FOLLOW || state == ST_DYNAMIC || state == ST_MSG || state == ST_CHAT || state == ST_PGC_DETAIL || state == ST_ART_LIST || state == ST_ART_VIEW || state == ST_DYN_DETAIL) && abs(y - g_starty) > 40) ui_swipe(y - g_starty);
 			else if (state == ST_LIST && GetTickCount64() - g_ld_tick > 520) {
 				g_pending_menu = 2; g_pm_x = x; g_pm_y = y;
 			}
@@ -1135,6 +1140,7 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 		if (state == ST_ART_VIEW && wp == VK_ESCAPE) { state = g_art_view_back ? g_art_view_back : ST_ART_LIST; return 0; }
 		if (state == ST_DYN_DETAIL && wp == VK_ESCAPE) { state = ST_DYNAMIC; return 0; }
 		if (state == ST_DYN_POST && wp == VK_ESCAPE) { cin_hide(); state = ST_DYNAMIC; return 0; }
+		if (state == ST_CHAT && wp == VK_ESCAPE) { cin_hide(); im_back_to_sessions(); return 0; }
 		if (state == ST_LIST && g_page_mode == 8 && wp == VK_ESCAPE) { state = ST_REGION; return 0; }
 		if (state == ST_LIST && g_page_mode == 9 && wp == VK_ESCAPE) { state = ST_PGC_HOME; return 0; }
 		if (state == ST_LIST && g_item_menu >= 0 && wp == VK_ESCAPE) { g_item_menu = -1; return 0; }
@@ -1799,7 +1805,7 @@ static unsigned char *win_http_post(const char *url, const char *body, const cha
 /* jni bridge: Java side (BiliActivity.httpGet) does HttpURLConnection */
 static JavaVM *g_vm;
 static jobject g_act;
-static jmethodID g_m_http, g_m_post, g_m_play, g_m_playlive, g_m_stop, g_m_size, g_m_set, g_m_playlocal, g_m_filesdir;
+static jmethodID g_m_http, g_m_post, g_m_play, g_m_playlive, g_m_stop, g_m_size, g_m_set, g_m_playlocal, g_m_filesdir, g_m_input;
 
 static int rv_pgc_mode;
 static long long rv_pgc_ep, rv_pgc_cid;
@@ -3197,7 +3203,7 @@ static void cin_place(void)
 	int ox, oy, w, hh, cw, ch; double sc;
 	if (!g_wnd) return;
 	if (!g_ed_ok) login_edits_ensure();
-	if (!g_cin || !g_ed_ok || (state != ST_COMMENTS && state != ST_DYN_POST) || g_lang_sheet) { cin_hide(); return; }
+	if (!g_cin || !g_ed_ok || (state != ST_COMMENTS && state != ST_DYN_POST && state != ST_CHAT) || g_lang_sheet) { cin_hide(); return; }
 	win_view(g_wnd, &ox, &oy, &w, &hh, &cw, &ch);
 	sc = (double)w / (double)FBW;
 	if (sc < 0.4) { cin_hide(); return; }
@@ -3210,6 +3216,7 @@ static void cin_place(void)
 			SendMessageW(g_cin, WM_SETFONT, (WPARAM)g_cin_font, TRUE);
 		}
 	}
+	if (state == ST_CHAT) SendMessageW(g_cin, EM_SETCUEBANNER, TRUE, (LPARAM)L"发私信...");
 	if (state == ST_DYN_POST) MoveWindow(g_cin, ox + (int)(28 * sc + 0.5), oy + (int)(514 * sc + 0.5), (int)((FBW - 56) * sc + 0.5), (int)(96 * sc + 0.5), TRUE);
 	else MoveWindow(g_cin, ox + (int)(22 * sc + 0.5), oy + (int)((FBH - 50) * sc + 0.5), (int)((FBW - 136) * sc + 0.5), (int)(34 * sc + 0.5), TRUE);
 	if (!g_cin_vis) { ShowWindow(g_cin, SW_SHOW); g_cin_vis = 1; }
@@ -3219,6 +3226,7 @@ static void cin_submit(void)
 	char csrf[80], enc[1600], body[2400], *js; long long code; int i;
 	char *p;
 	if (state == ST_DYN_POST) { cin_sync(); dyn_publish_text(g_cin_text); return; }
+	if (state == ST_CHAT) { cin_sync(); chat_send_text(g_cin_text); return; }
 	if (!strstr(g_cookie, "SESSDATA=")) { snprintf(cm_msg, sizeof cm_msg, "%s", LX("请先登录再评论", "Log in first")); return; }
 	cin_sync();
 	/* trim */
@@ -3900,6 +3908,25 @@ static char *api_post_web(const char *url, const char *body)
 #else
 	char cmd[4096];
 	snprintf(cmd, sizeof cmd, CURL " -sS --connect-timeout 4 -m 20 -A '%s' -e '%s' -H 'Content-Type: application/x-www-form-urlencoded' -H 'Cookie: buvid3=%s; buvid4=%s; %s' --data-binary '%s' '%s' 2>/dev/null", UA_D, REF, g_b3, g_b4, g_cookie, body, url);
+	return sh("%s", cmd);
+#endif
+}
+
+static char *api_post_vc(const char *url, const char *body)
+{
+#ifdef PLAT_WIN
+	char hdr[1600]; size_t n = 0;
+	snprintf(hdr, sizeof hdr, "Content-Type: application/x-www-form-urlencoded\r\nAccept: application/json\r\nReferer: https://message.bilibili.com/\r\nOrigin: https://message.bilibili.com\r\nCookie: buvid3=%s; buvid4=%s; %s\r\n", g_b3, g_b4, g_cookie);
+	return (char *)win_http_post(url, body, hdr, &n, UA_D);
+#elif defined(PLAT_ANDROID)
+	{
+		char hdr[800]; size_t n = 0;
+		snprintf(hdr, sizeof hdr, "Content-Type: application/x-www-form-urlencoded\r\nAccept: application/json\r\nReferer: https://message.bilibili.com/\r\nOrigin: https://message.bilibili.com\r\nCookie: buvid3=%s; buvid4=%s; %s\r\n", g_b3, g_b4, g_cookie);
+		return (char *)j_http_post(url, body, hdr, &n);
+	}
+#else
+	char cmd[7000];
+	snprintf(cmd, sizeof cmd, CURL " -sS --connect-timeout 4 -m 20 -A '%s' -e 'https://message.bilibili.com/' -H 'Content-Type: application/x-www-form-urlencoded' -H 'Cookie: buvid3=%s; buvid4=%s; %s' --data-binary '%s' '%s' 2>/dev/null", UA_D, g_b3, g_b4, g_cookie, body, url);
 	return sh("%s", cmd);
 #endif
 }
@@ -4743,11 +4770,29 @@ static void dyn_tap(int sx, int sy)
 	}
 }
 
-/* ---------------- message center: replies / @ / likes ---------------- */
+/* ---------------- message center: replies / @ / likes / private messages ---------------- */
 typedef struct { char head[72]; char body[200]; char title[140]; char bvid[16]; char when[24]; } MsgEnt;
 static MsgEnt g_msg[60];
 static int g_msg_n, g_msg_scroll, g_msg_totalH, g_msg_tab;
 static char g_msg_banner[100];
+
+typedef struct {
+	long long talker;
+	int session_type, is_group;
+	long long unread;
+	long long ts;
+	char name[90], last[180], when[24];
+} ImSess;
+static ImSess g_sess[60];
+static int g_sess_n, g_sess_scroll, g_sess_totalH;
+static char g_sess_banner[120];
+static long long g_chat_talker;
+static int g_chat_stype;
+static char g_chat_name[90];
+typedef struct { long long sender, ts; int mtype, status; char text[420]; } ImMsg;
+static ImMsg g_chat[120];
+static int g_chat_n, g_chat_scroll, g_chat_totalH;
+static char g_chat_banner[140];
 
 static void msg_bv_from_uri(const char *uri, char *out, int n)
 {
@@ -4768,12 +4813,35 @@ static void msg_fmt_time(long long ts, char *out, int n)
 	snprintf(out, (size_t)n, "%02d-%02d %02d:%02d", tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min);
 }
 
+static void im_msg_text(int mt, int status, const char *raw, char *out, int cap)
+{
+	char *inner = NULL;
+	out[0] = 0;
+	if (!cap) return;
+	if (status == 1) { snprintf(out, (size_t)cap, "%s", LX("[已撤回]", "[recalled]")); return; }
+	if (!raw) raw = "";
+	if (mt == 1 || mt == 5 || mt == 12 || mt == 13 || mt == 18) {
+		if (raw[0] == '{') inner = jstr(raw, "content", 0);
+		if (inner && inner[0]) snprintf(out, (size_t)cap, "%s", inner);
+		else if (raw[0]) snprintf(out, (size_t)cap, "%s", raw);
+		free(inner);
+		if (!out[0]) snprintf(out, (size_t)cap, "%s", mt == 5 ? LX("[已撤回]", "[recalled]") : LX("[系统消息]", "[system]"));
+	} else if (mt == 2) snprintf(out, (size_t)cap, "%s", LX("[图片]", "[image]"));
+	else if (mt == 6) snprintf(out, (size_t)cap, "%s", LX("[分享]", "[share]"));
+	else if (mt == 7) snprintf(out, (size_t)cap, "%s", LX("[视频分享]", "[video]"));
+	else if (mt == 8) snprintf(out, (size_t)cap, "%s", LX("[语音]", "[voice]"));
+	else if (mt == 10) snprintf(out, (size_t)cap, "%s", LX("[专栏分享]", "[article]"));
+	else if (mt == 11) snprintf(out, (size_t)cap, "%s", LX("[番剧分享]", "[bangumi]"));
+	else snprintf(out, (size_t)cap, "%s", LX("[消息]", "[message]"));
+}
+
 static void msg_fetch(void)
 {
 	char url[260];
 	char *js, *q;
 	const char *u;
 	g_msg_n = 0; g_msg_scroll = 0; g_msg_banner[0] = 0;
+	if (g_msg_tab == 3) { im_fetch_sessions(); return; }
 	if (!strstr(g_cookie, "SESSDATA=")) { snprintf(g_msg_banner, sizeof g_msg_banner, "%s", LX("请先在设置里登录", "Log in first (Settings)")); return; }
 	if (g_msg_tab == 0) u = "https://api.bilibili.com/x/msgfeed/reply?platform=web&build=0&mobi_app=web";
 	else if (g_msg_tab == 1) u = "https://api.bilibili.com/x/msgfeed/at?platform=web&build=0&mobi_app=web";
@@ -4838,6 +4906,318 @@ static void msg_fetch(void)
 	if (!g_msg_n && !g_msg_banner[0]) snprintf(g_msg_banner, sizeof g_msg_banner, "%s", LX("暂时没有消息", "No messages"));
 }
 
+/* ---------------- private messages ---------------- */
+static void im_repaint(void)
+{
+#ifdef PLAT_ANDROID
+	g_dirty = 1;
+#else
+	render(); bak_present();
+#endif
+}
+
+static void im_fetch_sessions(void)
+{
+	const char *u = "https://api.vc.bilibili.com/session_svr/v1/session_svr/get_sessions?session_type=4&group_fold=0&unfollow_fold=0&sort_rule=2&size=50&build=0&mobi_app=web";
+	char *js, *q;
+	int i;
+	g_sess_n = 0; g_sess_scroll = 0; g_sess_banner[0] = 0;
+	if (!strstr(g_cookie, "SESSDATA=")) { snprintf(g_sess_banner, sizeof g_sess_banner, "%s", LX("请先在设置里登录", "Log in first (Settings)")); return; }
+	js = api_get_ua(u, UA_D);
+	if (!js) { snprintf(g_sess_banner, sizeof g_sess_banner, "%s", LX("网络错误", "Network error")); return; }
+	if (jnum(js, "code", 0) != 0) {
+		char *m = jstr(js, "message", 0);
+		snprintf(g_sess_banner, sizeof g_sess_banner, "%s(%lld)", m && m[0] ? m : "fail", jnum(js, "code", 0));
+		free(m); free(js); return;
+	}
+	q = strstr(js, "\"session_list\":[");
+	if (q) {
+		q = strchr(q, '[') + 1;
+		while (*q && g_sess_n < 60) {
+			const char *st, *en; int n; char *ob, *t;
+			while (*q && *q != '{' && *q != ']') q++;
+			if (*q != '{') break;
+			st = q; en = json_obj_end(st); n = (int)(en - st);
+			ob = malloc((size_t)n + 1); memcpy(ob, st, (size_t)n); ob[n] = 0;
+			{
+				ImSess *se = &g_sess[g_sess_n];
+				const char *ai = strstr(ob, "\"account_info\":{");
+				const char *lm = strstr(ob, "\"last_msg\":{");
+				long long ts = jnum(ob, "session_ts", 0);
+				memset(se, 0, sizeof *se);
+				se->talker = jnum(ob, "talker_id", 0);
+				se->session_type = (int)jnum(ob, "session_type", 1);
+				se->is_group = (se->session_type == 2) || jnum(ob, "is_group", 0) || jnum(ob, "group_type", 0);
+				se->unread = jnum(ob, "unread_count", 0);
+				t = jstr(ob, "group_name", 0);
+				if (se->is_group && t && t[0]) snprintf(se->name, sizeof se->name, "%s", t);
+				free(t);
+				if (!se->name[0] && ai) { t = jstr(ai, "name", 0); if (t) { snprintf(se->name, sizeof se->name, "%s", t); free(t); } }
+				if (!se->name[0]) snprintf(se->name, sizeof se->name, LX("会话 %lld", "Session %lld"), se->talker);
+				se->last[0] = 0;
+				if (lm) {
+					int mt = (int)jnum(lm, "msg_type", 1), stt = (int)jnum(lm, "msg_status", 0);
+					long long lts = jnum(lm, "timestamp", 0);
+					char *raw = jstr(lm, "content", 0);
+					im_msg_text(mt, stt, raw, se->last, (int)sizeof se->last);
+					free(raw);
+					if (lts > 0) ts = lts * 1000000LL;
+				}
+				if (ts > 100000000000LL) ts /= 1000000LL;
+				se->ts = ts;
+				msg_fmt_time(ts, se->when, (int)sizeof se->when);
+				if (se->talker > 0) g_sess_n++;
+			}
+			free(ob);
+			q = (char *)en;
+			while (*q == ',' || *q == ' ') q++;
+			if (*q == ']') break;
+		}
+	}
+	free(js);
+	(void)i;
+	if (!g_sess_n && !g_sess_banner[0]) snprintf(g_sess_banner, sizeof g_sess_banner, "%s", LX("暂时没有私信会话", "No conversations yet"));
+}
+
+static int im_count_lines(const char *s, int maxw)
+{
+	const char *p = s ? s : "";
+	int lines = 1, cx = 0;
+	while (*p) {
+		const char *save = p;
+		char one[8]; int k = 0, w;
+		unsigned cp = u8next(&p);
+		if (cp == '\n') { lines++; cx = 0; continue; }
+		while (save < p && k < 7) one[k++] = *save++;
+		one[k] = 0;
+		w = text_w(one, 1);
+		if (cx + w > maxw && cx > 0) { lines++; cx = 0; }
+		cx += w;
+	}
+	if (lines > 10) lines = 10;
+	return lines;
+}
+
+static int im_row_h(const ImMsg *m)
+{
+	return 22 + im_count_lines(m->text, FBW - 44) * 16 + 10;
+}
+
+static void im_calc_total(void)
+{
+	int i, h = 0;
+	for (i = 0; i < g_chat_n; i++) h += im_row_h(&g_chat[i]);
+	g_chat_totalH = h;
+}
+
+static void im_scroll_bottom(void)
+{
+	int view = FBH - 48 - 56, max = g_chat_totalH - view;
+	if (max < 0) max = 0;
+	g_chat_scroll = max;
+}
+
+static void im_mark_read(long long talker, int stype)
+{
+	char csrf[80], body[320], *js;
+	if (!strstr(g_cookie, "SESSDATA=")) return;
+	csrf_get(csrf, sizeof csrf);
+	if (!csrf[0]) return;
+	snprintf(body, sizeof body, "talker_id=%lld&session_type=%d&csrf=%s&csrf_token=%s&build=0&mobi_app=web", talker, stype, csrf, csrf);
+	js = api_post_vc("https://api.vc.bilibili.com/session_svr/v1/session_svr/update_ack", body);
+	if (js) free(js);
+}
+
+static void im_fetch_history(void)
+{
+	char url[360], *js, *q;
+	int i, n = 0;
+	g_chat_n = 0; g_chat_scroll = 0; g_chat_totalH = 0; g_chat_banner[0] = 0;
+	if (!strstr(g_cookie, "SESSDATA=")) { snprintf(g_chat_banner, sizeof g_chat_banner, "%s", LX("请先在设置里登录", "Log in first (Settings)")); return; }
+	snprintf(url, sizeof url, "https://api.vc.bilibili.com/svr_sync/v1/svr_sync/fetch_session_msgs?talker_id=%lld&session_type=%d&size=100&build=0&mobi_app=web", g_chat_talker, g_chat_stype);
+	js = api_get_ua(url, UA_D);
+	if (!js) { snprintf(g_chat_banner, sizeof g_chat_banner, "%s", LX("网络错误", "Network error")); return; }
+	if (jnum(js, "code", 0) != 0) {
+		char *m = jstr(js, "message", 0);
+		snprintf(g_chat_banner, sizeof g_chat_banner, "%s(%lld)", m && m[0] ? m : "fail", jnum(js, "code", 0));
+		free(m); free(js); return;
+	}
+	q = strstr(js, "\"messages\":[");
+	if (q) {
+		q = strchr(q, '[') + 1;
+		while (*q && n < 120) {
+			const char *st, *en; int len; char *ob, *raw;
+			while (*q && *q != '{' && *q != ']') q++;
+			if (*q != '{') break;
+			st = q; en = json_obj_end(st); len = (int)(en - st);
+			ob = malloc((size_t)len + 1); memcpy(ob, st, (size_t)len); ob[len] = 0;
+			{
+				ImMsg *m = &g_chat[n];
+				int mt = (int)jnum(ob, "msg_type", 1), stt = (int)jnum(ob, "msg_status", 0);
+				memset(m, 0, sizeof *m);
+				m->sender = jnum(ob, "sender_uid", 0);
+				m->ts = jnum(ob, "timestamp", 0);
+				m->mtype = mt; m->status = stt;
+				raw = jstr(ob, "content", 0);
+				im_msg_text(mt, stt, raw, m->text, (int)sizeof m->text);
+				free(raw);
+				if (m->text[0]) n++;
+			}
+			free(ob);
+			q = (char *)en;
+			while (*q == ',' || *q == ' ') q++;
+			if (*q == ']') break;
+		}
+	}
+	free(js);
+	/* API returns newest first; reverse to oldest -> newest for display */
+	for (i = 0; i < n / 2; i++) { ImMsg tmp = g_chat[i]; g_chat[i] = g_chat[n - 1 - i]; g_chat[n - 1 - i] = tmp; }
+	g_chat_n = n;
+	if (!g_chat_n && !g_chat_banner[0]) snprintf(g_chat_banner, sizeof g_chat_banner, "%s", LX("还没有聊天记录，发条消息试试", "No messages yet. Say hi!"));
+	im_calc_total();
+	im_scroll_bottom();
+}
+
+#ifdef PLAT_ANDROID
+static void im_android_ask_input(void)
+{
+	JNIEnv *env = j_env();
+	jstring js;
+	if (!env || !g_act || !g_m_input) return;
+	js = (*env)->NewStringUTF(env, "发私信...");
+	if (!js) return;
+	(*env)->CallVoidMethod(env, g_act, g_m_input, js);
+	(*env)->DeleteLocalRef(env, js);
+	if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+}
+#endif
+
+static void im_append_local(const char *text)
+{
+	ImMsg *m;
+	if (g_chat_n >= 120) {
+		memmove(&g_chat[0], &g_chat[1], sizeof(g_chat[0]) * 119);
+		g_chat_n = 119;
+	}
+	m = &g_chat[g_chat_n++];
+	memset(m, 0, sizeof *m);
+	m->sender = g_my_mid; m->ts = (long long)time(NULL); m->mtype = 1; m->status = 0;
+	snprintf(m->text, sizeof m->text, "%s", text);
+	im_calc_total();
+	im_scroll_bottom();
+}
+
+static void im_update_session_preview(long long talker, const char *text)
+{
+	int i;
+	for (i = 0; i < g_sess_n; i++) {
+		if (g_sess[i].talker == talker && g_sess[i].session_type == g_chat_stype) {
+			snprintf(g_sess[i].last, sizeof g_sess[i].last, "%s", text);
+			g_sess[i].ts = (long long)time(NULL);
+			msg_fmt_time(g_sess[i].ts, g_sess[i].when, (int)sizeof g_sess[i].when);
+			g_sess[i].unread = 0;
+			break;
+		}
+	}
+}
+
+static void im_gen_uuid(char *o, int n)
+{
+	static const char hx[] = "0123456789ABCDEF";
+	unsigned s = (unsigned)time(NULL) ^ (unsigned)(uintptr_t)&s ^ (unsigned)clock();
+	int i;
+	char tmp[40];
+	for (i = 0; i < 32; i++) { s = s * 1103515245u + 12345u; tmp[i] = hx[(s >> 16) & 15]; }
+	tmp[12] = '4';
+	{ const char vh[] = "89AB"; tmp[16] = vh[(s >> 20) & 3]; }
+	snprintf(o, (size_t)n, "%.8s-%.4s-%.4s-%.4s-%.12s", tmp, tmp + 8, tmp + 12, tmp + 16, tmp + 20);
+}
+
+static void chat_send_text(const char *txt)
+{
+	char csrf[80], dev[48], esc[1800], jc[2000], enc[4200], body[6500], url[420], sig[420], rid[33], wts_s[24];
+	char *js, *raw;
+	long long code, now;
+	const char *p;
+	int ok = 0;
+	g_chat_banner[0] = 0;
+	if (!strstr(g_cookie, "SESSDATA=")) { snprintf(g_chat_banner, sizeof g_chat_banner, "%s", LX("请先在设置里登录", "Log in first (Settings)")); return; }
+	p = txt ? txt : "";
+	while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
+	if (!p[0]) { snprintf(g_chat_banner, sizeof g_chat_banner, "%s", LX("私信不能为空", "Empty message")); return; }
+	csrf_get(csrf, sizeof csrf);
+	if (!csrf[0]) { snprintf(g_chat_banner, sizeof g_chat_banner, "%s", LX("缺少 csrf，请重新登录", "No csrf, re-login")); return; }
+	if (!g_wbi[0]) boot_api();
+	if (g_my_mid <= 0) {
+		char *nav = api_get("https://api.bilibili.com/x/web-interface/nav");
+		if (nav) { long long m = jnum(nav, "mid", 0); if (m > 0) g_my_mid = m; free(nav); }
+	}
+	if (g_my_mid <= 0) { snprintf(g_chat_banner, sizeof g_chat_banner, "%s", LX("拿不到自己的 UID，请重新登录", "Cannot get own UID, re-login")); return; }
+	im_gen_uuid(dev, sizeof dev);
+	now = (long long)time(NULL);
+	dyn_json_esc(p, esc, (int)sizeof esc);
+	snprintf(jc, sizeof jc, "{\"content\":\"%s\"}", esc);
+	cm_pct(jc, enc, sizeof enc);
+	snprintf(body, sizeof body,
+		"msg%%5Bsender_uid%%5D=%lld&msg%%5Breceiver_id%%5D=%lld&msg%%5Breceiver_type%%5D=%d&msg%%5Bmsg_type%%5D=1&msg%%5Bmsg_status%%5D=0&msg%%5Bdev_id%%5D=%s&msg%%5Btimestamp%%5D=%lld&msg%%5Bnew_face_version%%5D=0&msg%%5Bcontent%%5D=%s&csrf=%s&csrf_token=%s&build=0&mobi_app=web",
+		g_my_mid, g_chat_talker, g_chat_stype, dev, now, enc, csrf, csrf);
+	if (g_wbi[0]) {
+		long wts = (long)now;
+		snprintf(wts_s, sizeof wts_s, "%ld", wts);
+		snprintf(sig, sizeof sig, "w_dev_id=%s&w_receiver_id=%lld&w_sender_uid=%lld&wts=%s", dev, g_chat_talker, g_my_mid, wts_s);
+		{ size_t L = strlen(sig); snprintf(sig + L, sizeof sig - L, "%s", g_wbi); md5hex(sig, rid); }
+		snprintf(url, sizeof url, "https://api.vc.bilibili.com/web_im/v1/web_im/send_msg?w_sender_uid=%lld&w_receiver_id=%lld&w_dev_id=%s&wts=%s&w_rid=%s", g_my_mid, g_chat_talker, dev, wts_s, rid);
+	} else snprintf(url, sizeof url, "%s", "https://api.vc.bilibili.com/web_im/v1/web_im/send_msg");
+	snprintf(g_chat_banner, sizeof g_chat_banner, "%s", LX("发送中...", "Sending..."));
+	im_repaint();
+	js = api_post_vc(url, body);
+	if (!js) { snprintf(g_chat_banner, sizeof g_chat_banner, "%s", LX("网络错误，消息未发送", "Network error, not sent")); im_repaint(); return; }
+	code = jnum(js, "code", -1);
+	if (code == 0) {
+		ok = 1;
+		snprintf(g_chat_banner, sizeof g_chat_banner, "%s", "");
+		im_append_local(p);
+		im_update_session_preview(g_chat_talker, p);
+#ifdef PLAT_WIN
+		if (g_cin) SendMessageW(g_cin, WM_SETTEXT, 0, (LPARAM)L"");
+		g_cin_text[0] = 0;
+		cin_focus();
+#endif
+	} else {
+		raw = jstr(js, "message", 0);
+		snprintf(g_chat_banner, sizeof g_chat_banner, "%s(%lld)", raw && raw[0] ? raw : LX("发送失败", "Send failed"), code);
+		free(raw);
+	}
+	free(js);
+	(void)ok;
+	im_repaint();
+}
+
+static void chat_open(long long talker, int stype, const char *name)
+{
+	int i;
+	g_chat_talker = talker; g_chat_stype = stype;
+	snprintf(g_chat_name, sizeof g_chat_name, "%s", name && name[0] ? name : "私信");
+	g_chat_n = 0; g_chat_scroll = 0; g_chat_totalH = 0; g_chat_banner[0] = 0;
+	state = ST_CHAT;
+#ifdef PLAT_WIN
+	if (g_cin) SendMessageW(g_cin, WM_SETTEXT, 0, (LPARAM)L"");
+	g_cin_text[0] = 0;
+#endif
+	for (i = 0; i < g_sess_n; i++) {
+		if (g_sess[i].talker == talker && g_sess[i].session_type == stype) { g_sess[i].unread = 0; break; }
+	}
+	im_fetch_history();
+	im_mark_read(talker, stype);
+	im_repaint();
+}
+
+static void im_back_to_sessions(void)
+{
+	state = ST_MSG; g_msg_tab = 3;
+	im_fetch_sessions();
+}
+
 static void msg_open(void)
 {
 	state = ST_MSG;
@@ -4854,20 +5234,44 @@ static void draw_msg(void)
 	fill(0, 0, 56, 44, C_CARD);
 	text(18, 14, "<", C_FG, 2);
 	{
-		char tb[48];
-		snprintf(tb, sizeof tb, LX("消息中心 (%d)", "Messages (%d)"), g_msg_n);
+		char tb[64];
+		long long un = 0;
+		for (i = 0; i < g_sess_n; i++) un += g_sess[i].unread;
+		if (g_msg_tab == 3 && un > 0) snprintf(tb, sizeof tb, LX("私信 (%lld)", "Messages (%lld)"), un);
+		else snprintf(tb, sizeof tb, LX("消息中心 (%d)", "Messages (%d)"), g_msg_tab == 3 ? g_sess_n : g_msg_n);
 		text(68, 14, tb, C_FG, 1);
 	}
 	{
-		const char *tl[3] = { "回复我的", "@我的", "收到的赞" };
-		const char *te[3] = { "Replies", "@ Me", "Likes" };
-		int i2;
-		for (i2 = 0; i2 < 3; i2++) {
+		const char *tl[4] = { "回复我的", "@我的", "收到的赞", "私信" };
+		const char *te[4] = { "Replies", "@ Me", "Likes", "Chats" };
+		int i2, tw4 = (FBW - 16 - 18) / 4;
+		for (i2 = 0; i2 < 4; i2++) {
 			const char *lb = LX(tl[i2], te[i2]);
-			int tw3 = (FBW - 16 - 12) / 3, x = 8 + i2 * (tw3 + 6);
-			fill(x, 48, tw3, 36, i2 == g_msg_tab ? C_ACC : C_CARD);
-			text(x + (tw3 - text_w(lb, 1)) / 2, 58, lb, i2 == g_msg_tab ? 0xffffff : C_FG, 1);
+			int x = 8 + i2 * (tw4 + 6);
+			fill(x, 48, tw4, 36, i2 == g_msg_tab ? C_ACC : C_CARD);
+			text(x + (tw4 - text_w(lb, 1)) / 2, 58, lb, i2 == g_msg_tab ? 0xffffff : C_FG, 1);
 		}
+	}
+	if (g_msg_tab == 3) {
+		if (g_sess_banner[0]) { text(20, 120, g_sess_banner, C_DIM, 1); g_sess_totalH = 0; return; }
+		g_sess_totalH = g_sess_n * 76;
+		y = 90 - g_sess_scroll;
+		for (i = 0; i < g_sess_n; i++, y += 76) {
+			char cut[120], head[120];
+			if (y + 76 < 86 || y > FBH) continue;
+			fill(10, y + 2, FBW - 20, 70, C_CARD);
+			snprintf(head, sizeof head, "%s%s%s", g_sess[i].name, g_sess[i].when[0] ? " · " : "", g_sess[i].when);
+			utf8_snip(head, cut, 100);
+			text(18, y + 10, cut, C_FG, 1);
+			utf8_snip(g_sess[i].last[0] ? g_sess[i].last : " ", cut, 120);
+			text(18, y + 34, cut, C_DIM, 1);
+			if (g_sess[i].unread > 0) {
+				char ub[24]; snprintf(ub, sizeof ub, "%lld", g_sess[i].unread);
+				fill(FBW - 58, y + 10, 40, 22, C_ACC);
+				text(FBW - 54, y + 13, ub, 0xffffff, 1);
+			} else text(FBW - 42, y + 34, ">", C_DIM, 1);
+		}
+		return;
 	}
 	if (g_msg_banner[0]) { text(20, 120, g_msg_banner, C_DIM, 1); g_msg_totalH = 0; return; }
 	g_msg_totalH = g_msg_n * 92;
@@ -4888,6 +5292,91 @@ static void draw_msg(void)
 		}
 		if (g_msg[i].bvid[0]) text(FBW - 58, y + 66, LX("详情 >", "open >"), C_ACC, 1);
 		fill(12, y + 90, FBW - 24, 1, C_SEL);
+	}
+}
+
+static void draw_chat(void)
+{
+	int i, y;
+	fill(0, 0, FBW, FBH, C_BG);
+	fill(0, 0, FBW, 44, C_TOP);
+	fill(0, 0, FBW, 2, C_ACC);
+	fill(0, 0, 56, 44, C_CARD);
+	text(18, 14, "<", C_FG, 2);
+	{
+		char tb[140], cut[120];
+		snprintf(tb, sizeof tb, "%s · %s", g_chat_name, LX("私信", "Chat"));
+		utf8_snip(tb, cut, 90);
+		text(68, 14, cut, C_FG, 1);
+		fill(FBW - 78, 6, 66, 34, C_CARD);
+		text(FBW - 78 + (66 - text_w(LX("刷新", "Reload"), 1)) / 2, 15, LX("刷新", "Reload"), C_DIM, 1);
+	}
+	if (g_chat_banner[0]) text(16, 46, g_chat_banner, C_ACC, 1);
+	y = 64 - g_chat_scroll;
+	for (i = 0; i < g_chat_n; i++) {
+		ImMsg *m = &g_chat[i];
+		int rh = im_row_h(m), ln;
+		char meta[80];
+		if (y + rh < 40 || y > FBH - 50) { y += rh; continue; }
+		{
+			time_t tt = (time_t)m->ts; struct tm *tmv = localtime(&tt);
+			snprintf(meta, sizeof meta, "%s  %02d:%02d", m->sender == g_my_mid ? LX("我", "Me") : g_chat_name, tmv ? tmv->tm_hour : 0, tmv ? tmv->tm_min : 0);
+		}
+		text(14, y, meta, m->sender == g_my_mid ? C_ACC : C_DIM, 1);
+		{
+			int lines = im_count_lines(m->text, FBW - 44);
+			int bh = lines * 16 + 8;
+			fill(12, y + 18, FBW - 24, bh, m->sender == g_my_mid ? 0x1d4b78 : C_CARD);
+			ln = lines;
+			text_wrap(18, y + 22, FBW - 40, m->text, C_FG, 1, ln);
+		}
+		y += rh;
+	}
+	/* bottom input bar */
+	if (g_chat_banner[0] && !strcmp(g_chat_banner, LX("发送中...", "Sending..."))) {
+		text(18, FBH - 42, g_chat_banner, C_ACC, 1);
+	} else {
+#ifdef PLAT_WIN
+		fill(18, FBH - 46, FBW - 130, 30, C_CARD);
+		text(26, FBH - 40, LX("点此输入，回车发送", "Click here, Enter to send"), C_DIM, 1);
+#else
+		fill(12, FBH - 48, FBW - 108, 38, C_CARD);
+		text(22, FBH - 36, LX("点此输入私信...", "Tap to message..."), C_DIM, 1);
+#endif
+		fill(FBW - 106, FBH - 48, 94, 38, C_ACC);
+		text(FBW - 106 + (94 - text_w(LX("发送", "Send"), 1)) / 2, FBH - 36, LX("发送", "Send"), 0xffffff, 1);
+	}
+}
+
+static void chat_tap(int sx, int sy)
+{
+	if (sy < 44) {
+		if (sx < 60) {
+#ifdef PLAT_WIN
+			cin_hide();
+#endif
+			state = ST_MSG; g_msg_tab = 3;
+			im_fetch_sessions();
+			im_repaint();
+		} else if (sx >= FBW - 82) { im_fetch_history(); im_mark_read(g_chat_talker, g_chat_stype); im_repaint(); }
+		return;
+	}
+	if (sy >= FBH - 54) {
+		if (sx >= FBW - 110) {
+#ifdef PLAT_WIN
+			cin_sync();
+			chat_send_text(g_cin_text);
+#elif defined(PLAT_ANDROID)
+			im_android_ask_input();
+#endif
+		} else {
+#ifdef PLAT_WIN
+			cin_focus();
+#elif defined(PLAT_ANDROID)
+			im_android_ask_input();
+#endif
+		}
+		return;
 	}
 }
 
@@ -14901,6 +15390,7 @@ static void render(void)
 	if (state == ST_DYN_POST) draw_dyn_post();
 	if (state == ST_DYNAMIC) draw_dynamic();
 	if (state == ST_MSG) draw_msg();
+	if (state == ST_CHAT) draw_chat();
 	if (state == ST_MINE) draw_mine();
 	if (state == ST_LIST || state == ST_MINE) draw_bottom_nav(state == ST_MINE ? 1 : 0);
 	if (state == ST_LIST && g_item_menu >= 0) draw_item_menu();
@@ -15037,9 +15527,24 @@ static void tap(int sx, int sy)
 		return;
 	}
 	if (state == ST_DYNAMIC || state == ST_DYN_DETAIL || state == ST_DYN_POST) { dyn_tap(sx, sy); return; }
+	if (state == ST_CHAT) { chat_tap(sx, sy); return; }
 	if (state == ST_MSG) {
 		if (sy < 44) { if (sx < 60) { mine_back(); } return; }
-		if (sy >= 48 && sy < 84) { int tw3 = (FBW - 16 - 12) / 3, tb = (sx - 8) / (tw3 + 6); if (sx >= 8 && tb >= 0 && tb < 3 && (sx - 8) % (tw3 + 6) < tw3) { g_msg_tab = tb; msg_fetch(); } return; }
+		if (sy >= 48 && sy < 84) {
+			int tw4 = (FBW - 16 - 18) / 4, tb;
+			for (tb = 0; tb < 4; tb++) {
+				int tx = 8 + tb * (tw4 + 6);
+				if (sx >= tx && sx < tx + tw4) { g_msg_tab = tb; msg_fetch(); return; }
+			}
+			return;
+		}
+		if (g_msg_tab == 3) {
+			if (sy >= 90 && g_sess_n > 0) {
+				int i = (sy - 90 + g_sess_scroll) / 76;
+				if (i >= 0 && i < g_sess_n) chat_open(g_sess[i].talker, g_sess[i].session_type, g_sess[i].name);
+			}
+			return;
+		}
 		if (sy >= 90 && g_msg_n > 0) {
 			int i = (sy - 90 + g_msg_scroll) / 92;
 			if (i >= 0 && i < g_msg_n && g_msg[i].bvid[0]) {
@@ -15355,11 +15860,21 @@ static void ui_swipe(int dy)
 		return;
 	}
 	if (state == ST_MSG) {
-		int max = g_msg_totalH - (FBH - 90);
+		int *sc = g_msg_tab == 3 ? &g_sess_scroll : &g_msg_scroll;
+		int tot = g_msg_tab == 3 ? g_sess_totalH : g_msg_totalH;
+		int max = tot - (FBH - 90);
 		if (max < 0) max = 0;
-		g_msg_scroll -= dy;
-		if (g_msg_scroll < 0) g_msg_scroll = 0;
-		if (g_msg_scroll > max) g_msg_scroll = max;
+		*sc -= dy;
+		if (*sc < 0) *sc = 0;
+		if (*sc > max) *sc = max;
+		return;
+	}
+	if (state == ST_CHAT) {
+		int max = g_chat_totalH - (FBH - 64 - 56);
+		if (max < 0) max = 0;
+		g_chat_scroll -= dy;
+		if (g_chat_scroll < 0) g_chat_scroll = 0;
+		if (g_chat_scroll > max) g_chat_scroll = max;
 		return;
 	}
 	if (state == ST_DYNAMIC) {
@@ -15827,6 +16342,17 @@ JNIEXPORT void JNICALL Java_org_damnsmall_bili_BiliActivity_nativeOpenHistory(JN
 	(void)env; (void)cls;
 	history_open(); g_dirty = 1;
 }
+JNIEXPORT void JNICALL Java_org_damnsmall_bili_BiliActivity_nativeChatInput(JNIEnv *env, jclass cls, jstring jt)
+{
+	const char *s;
+	(void)cls;
+	if (!jt) return;
+	s = (*env)->GetStringUTFChars(env, jt, NULL);
+	if (s) {
+		chat_send_text(s);
+		(*env)->ReleaseStringUTFChars(env, jt, s);
+	}
+}
 JNIEXPORT jstring JNICALL Java_org_damnsmall_bili_BiliActivity_nativeGetUname(JNIEnv *env, jclass cls)
 {
 	(void)cls;
@@ -15873,6 +16399,7 @@ void android_main(struct android_app *app)
 	g_m_size = (*env)->GetMethodID(env, cls, "getWindowSize", "()[I");
 	g_m_set = (*env)->GetMethodID(env, cls, "showSettings", "()V");
 	g_m_filesdir = (*env)->GetMethodID(env, cls, "filesDirPath", "()Ljava/lang/String;");
+	g_m_input = (*env)->GetMethodID(env, cls, "showInputDialog", "(Ljava/lang/String;)V");
 	if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 
 	if (font_load_embedded() != 0) return;

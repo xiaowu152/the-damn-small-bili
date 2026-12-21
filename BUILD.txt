@@ -629,3 +629,10 @@ gui-43
   - 动态转发：/x/dynamic/feed/create/dyn（scene=4，web_repost_src），一键转发
   - 动态发布：/x/dynamic/feed/create/dyn（scene=2，纯文本）；Windows 复用评论输入框，Android 暂提示未接输入法
   - 从动态详情可进入专栏正文并从正文返回动态详情
+
+gui-44
+  - 消息中心新增第 4 个「私信」tab：会话列表、未读数、最近消息与时间
+  - 私信聊天页：拉取最近 100 条聊天记录，按时间顺序显示气泡，支持滚动/拖动和刷新
+  - 进入会话自动调用 update_ack 标记已读，并清零本地未读数
+  - 发送私信：走 web_im/v1/web_im/send_msg + Wbi 签名 + dev_id UUID + csrf；Windows 复用底部输入框，回车或点发送；Android 弹出原生输入框
+  - 会话发送成功后本地追加消息、刷新会话预览并滚到底部

@@ -73,6 +73,7 @@ public class BiliActivity extends NativeActivity {
     private static native void nativeOpenHistory();
     private static native void nativeOpenDynamic();
     private static native void nativeOpenMsg();
+    private static native void nativeChatInput(String text);
 
     /* video overlay; every field guarded by mVideoLock */
     private final Object mVideoLock = new Object();
@@ -141,6 +142,29 @@ public class BiliActivity extends NativeActivity {
                 mLangView.setVisibility(View.VISIBLE);
                 mLangView.setMode(withClose);
                 mLangView.bringToFront();
+            }
+        });
+    }
+
+    /** simple native-style text dialog for private messages */
+    public void showInputDialog(final String cue) {
+        runOnUiThread(new Runnable() {
+            public void run() {
+                final android.widget.EditText et = new android.widget.EditText(BiliActivity.this);
+                et.setHint(cue);
+                et.setSingleLine(false);
+                et.setMaxLines(4);
+                new android.app.AlertDialog.Builder(BiliActivity.this)
+                    .setTitle(cue)
+                    .setView(et)
+                    .setPositiveButton(android.R.string.ok, new android.content.DialogInterface.OnClickListener() {
+                        public void onClick(android.content.DialogInterface d, int w) {
+                            String s = et.getText().toString();
+                            if (s.length() > 0) nativeChatInput(s);
+                        }
+                    })
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
             }
         });
     }
