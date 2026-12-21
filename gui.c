@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-46"
-#define APP_VER_W L"gui-46"
+#define APP_VER "gui-47"
+#define APP_VER_W L"gui-47"
 #define APP_DATE "2026-12-20"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1030,6 +1030,9 @@ LRESULT CALLBACK g_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 		if (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_MOUSEWHEEL || m == WM_KEYDOWN || m == WM_CHAR) return 0;
 	}
 	switch (m) {
+	case WM_SETCURSOR:
+		if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_ARROW)); return TRUE; }
+		break;
 	case WM_PAINT: win_paint(h); return 0;
 	case WM_ERASEBKGND: return 1;
 	case WM_CLOSE: g_quit = 1; PostQuitMessage(0); return 0;
@@ -1228,6 +1231,7 @@ static int bak_open(void)
 	wc.lpfnWndProc = g_wndproc;
 	wc.hInstance = GetModuleHandle(NULL);
 	wc.lpszClassName = L"biliwnd";
+	wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
 	wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
 	wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));
 	wc.hIconSm = (HICON)LoadImageA(wc.hInstance, MAKEINTRESOURCEA(1), IMAGE_ICON, 16, 16, 0);
