@@ -4,7 +4,7 @@
 
 > 名字说明：名字里的 **damn / 该死** 是作者的自嘲，骂的是 **TDSB 这个又小又破的软件自己**，不是哔哩哔哩，也不是任何个人或公司。TDSB 只是第三方客户端，与哔哩哔哩官方无关。
 
-[官网 / 项目主页](https://xiaowu152.github.io/the-damn-small-bili/) · [下载最新版](https://github.com/xiaowu152/the-damn-small-bili/releases/latest) · MIT 开源
+[官网 / 项目主页](https://xiaowu152.github.io/the-damn-small-bili/) · [下载最新版](https://github.com/xiaowu152/the-damn-small-bili/releases/latest) · [宣传片（B站）](https://www.bilibili.com/video/BV1LNUkzSE6z/) · MIT 开源
 
 搜索关键词：TDSB、the-damn-small-bili、该死的小哔哩、小哔哩、bilibili 客户端、第三方哔哩哔哩客户端、Windows 7、Win32、C 语言、极简客户端。
 
@@ -13,6 +13,10 @@
 有 bug 请提 issues，也欢迎 PR。
 
 一个用 C 写的极简第三方哔哩哔哩客户端：Windows 7+ 桌面版（Win32/GDI + WinINet，单 exe 静态编译）和 Android 版（NativeActivity + JNI）。
+
+## 宣传片
+
+30 秒，全代码绘制的 SVG 画面：[在哔哩哔哩观看 TDSB gui-48 宣传片](https://www.bilibili.com/video/BV1LNUkzSE6z/)
 
 ## 功能
 
