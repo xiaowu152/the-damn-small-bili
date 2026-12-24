@@ -653,3 +653,7 @@ gui-47
 gui-48
   - 修复启动瞬间误点：双击图标或右键菜单打开程序时，窗口在鼠标松开前出现，残留的松开事件会点进第一个视频或弹出右键菜单
   - 窗口显示后 350ms 内忽略左键按下/松开和右键松开，避免把启动点击当页面操作
+
+[2026-12-24] 清理旧测试证书并重签 gui-48：删除 sign/ 下临时测试证书与私钥；仅保留 sign/xiaowu.crt + sign/xiaowu.key + sign/xiaowu.cnf。用 xiaowu152 证书对 gui-48 便携版与安装器重新 SHA1 + 嵌套 SHA256 双签，并替换 GitHub Release gui-48 对应资产（APK 未改）。the-damn-small-bili-cert.cer 已是 xiaowu152 证书。
+EXE 936704 B MD5 10653a926c068cd6c16d2391e89a1fd1 SHA256 b094ff0eb84632281cb102534cfe080d9630a2c9f54a4e288153857266b5de4e
+Setup 560256 B MD5 01bf58f20afac053595ea4d584dbacc6 SHA256 b84923add6a0c06605c078926b587427c5de27f0fb41f53b0c72f48ec5311658
