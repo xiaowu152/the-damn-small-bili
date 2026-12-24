@@ -661,3 +661,8 @@ EXE 936704 B MD5 10653a926c068cd6c16d2391e89a1fd1 SHA256 b094ff0eb84632281cb1025
 Setup 560256 B MD5 01bf58f20afac053595ea4d584dbacc6 SHA256 b84923add6a0c06605c078926b587427c5de27f0fb41f53b0c72f48ec5311658
 
 [2026-12-24] gui-49：Windows 默认启用 Media Foundation + DXVA2 硬解（Windows 自带 H.264 解码器，不需要安装 LAV/K-Lite）；设置页新增「视频解码：硬解 / 软解」切换并持久化到 dmsbili.lang；硬解失败自动回退软解；软解模式保留 DirectShow/LAV 路径；安装器移除强推 LAV 页面。EXE 938240 B MD5 216560a7c018ef8dca28559397f174a2 SHA256 ff8d79c9f7c62c3156f67bbeaad7a49133abbaa28dc1efa4c728ba34a5ee6bf7；Setup 559120 B MD5 928850c6d9e6798358887c5a5ff1e603 SHA256 a25f832208f256b834941013ee63c579476dc1c8239e3e91cb72054f7c070be7；APK 未改沿用 gui-48。
+
+[2026-12-24] gui-50：新增 Android TV / 电视模式：Android 端支持遥控器方向键虚拟光标、OK/确认键点击、频道键/PageUp/PageDown 翻页；Manifest 增加 LEANBACK_LAUNCHER 与 leanback/touchscreen 非必需声明，屏幕方向改为 unspecified。README、官网、更新日志加入合规提示：本软件未取得中国大陆互联网电视牌照，请勿在中国大陆地区的互联网电视、智能电视、运营商机顶盒或其他互联网电视终端上安装、预装或分发。Windows gui-50 保持 gui-49 硬解与全部功能并重新双签。
+EXE 938240 B MD5 d51e47bb60533a4c486bba6fc1d1ec76 SHA256 2ffaf641c58ed1db8e96fcfaec0a66af655c9b5dfb10c59f26e3733f8f76e7f8
+Setup 559088 B MD5 71f51690656b60bf3420b0dc0a3adc15 SHA256 c418044926fce528ffd9fd69058491b94b3e44d0dd1b8221c0e542c3da3d601c
+APK 889440 B MD5 f9f4d7ac74666423ed29c72e0126e934 SHA256 35c02bfe3f2835aaa0be549ccd0b3911f3efe07b20ebecd4c1c2b0d41b5fed01

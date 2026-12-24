@@ -20,8 +20,8 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-49"
-#define APP_VER_W L"gui-49"
+#define APP_VER "gui-50"
+#define APP_VER_W L"gui-50"
 #define APP_DATE "2026-12-24"
 #include <stdio.h>
 #include <stdlib.h>
@@ -531,6 +531,8 @@ static char g_play_err[200];
 static volatile int g_token_seq, g_my_token;
 static volatile int g_play_err_t;   /* seconds since epoch when the error appeared, 0 = none */
 static double g_last_input;
+static int g_tv_cursor, g_tv_cx, g_tv_cy;
+static void fill(int x, int y, int w, int h, unsigned long c);
 static void j_stop_video(void);
 static int j_window_size(int *w, int *h);
 static void j_open_settings(void);
@@ -565,6 +567,22 @@ static void bak_present(void)
 		}
 	}
 	ANativeWindow_unlockAndPost(g_awin);
+}
+
+static void tv_cursor_draw(void)
+{
+	int x = g_tv_cx, y = g_tv_cy, i;
+	if (!g_tv_cursor) return;
+	if (x < 0) x = 0; if (x >= FBW) x = FBW - 1;
+	if (y < 0) y = 0; if (y >= FBH) y = FBH - 1;
+	/* crosshair with dark outline so it stays visible on both dark/light UI */
+	for (i = -10; i <= 10; i++) {
+		int xx = x + i, yy = y + i;
+		if (xx >= 0 && xx < FBW) { fill(xx, y - 1, 1, 3, 0x000000); fill(xx, y, 1, 1, 0xffffff); }
+		if (yy >= 0 && yy < FBH) { fill(x - 1, yy, 3, 1, 0x000000); fill(x, yy, 1, 1, 0xffffff); }
+	}
+	fill(x - 2, y - 2, 5, 5, 0x000000);
+	fill(x - 1, y - 1, 3, 3, 0x00a1d6);
 }
 
 static int32_t android_input(struct android_app *app, AInputEvent *ev)
@@ -606,7 +624,34 @@ static int32_t android_input(struct android_app *app, AInputEvent *ev)
 		return 1;
 	}
 	if (t == AINPUT_EVENT_TYPE_KEY) {
-		if (AKeyEvent_getKeyCode(ev) == AKEYCODE_BACK) {
+		int kc = AKeyEvent_getKeyCode(ev);
+		int act = AKeyEvent_getAction(ev);
+		if (act == AKEY_EVENT_ACTION_DOWN) {
+			int sx = FBW / 22, sy = FBH / 22;
+			if (sx < 16) sx = 16;
+			if (sy < 16) sy = 16;
+			if (!g_tv_cursor && (kc == AKEYCODE_DPAD_UP || kc == AKEYCODE_DPAD_DOWN || kc == AKEYCODE_DPAD_LEFT || kc == AKEYCODE_DPAD_RIGHT || kc == AKEYCODE_DPAD_CENTER || kc == AKEYCODE_ENTER)) {
+				g_tv_cursor = 1;
+				g_tv_cx = FBW / 2;
+				g_tv_cy = FBH / 2;
+			}
+			if (kc == AKEYCODE_DPAD_LEFT) { g_tv_cx -= sx; g_dirty = 1; }
+			else if (kc == AKEYCODE_DPAD_RIGHT) { g_tv_cx += sx; g_dirty = 1; }
+			else if (kc == AKEYCODE_DPAD_UP) { g_tv_cy -= sy; g_dirty = 1; }
+			else if (kc == AKEYCODE_DPAD_DOWN) { g_tv_cy += sy; g_dirty = 1; }
+			else if (kc == AKEYCODE_CHANNEL_UP || kc == AKEYCODE_PAGE_UP) { ui_swipe(-180); g_dirty = 1; return 1; }
+			else if (kc == AKEYCODE_CHANNEL_DOWN || kc == AKEYCODE_PAGE_DOWN) { ui_swipe(180); g_dirty = 1; return 1; }
+			else if (kc == AKEYCODE_DPAD_CENTER || kc == AKEYCODE_ENTER || kc == AKEYCODE_NUMPAD_ENTER) {
+				if (g_tv_cursor) { tap(g_tv_cx, g_tv_cy); g_dirty = 1; }
+				return 1;
+			}
+			if (kc == AKEYCODE_DPAD_LEFT || kc == AKEYCODE_DPAD_RIGHT || kc == AKEYCODE_DPAD_UP || kc == AKEYCODE_DPAD_DOWN) {
+				if (g_tv_cx < 0) g_tv_cx = 0; if (g_tv_cx >= FBW) g_tv_cx = FBW - 1;
+				if (g_tv_cy < 0) g_tv_cy = 0; if (g_tv_cy >= FBH) g_tv_cy = FBH - 1;
+				return 1;
+			}
+		}
+		if (kc == AKEYCODE_BACK) {
 			if (state == ST_KBD) state = ST_LIST;
 			else if (state == ST_PLAY) {
 				if (rv_state == 1) rv_cancel = 1;
@@ -16625,6 +16670,7 @@ void android_main(struct android_app *app)
 		}
 		if (g_dirty && g_awin) {
 			render();
+			tv_cursor_draw();
 			bak_present();
 			g_dirty = 0;
 		} else if (!g_down && nowsec() - g_last_input > 0.25 && thumbs_step()) {
