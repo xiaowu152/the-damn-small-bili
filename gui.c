@@ -11231,6 +11231,7 @@ static int verify_open_ie(void)
 
 static int g_mf_nv12;   /* current MF reader delivers NV12 straight from decoder */
 static int g_mf_hw;     /* current MF reader was opened with DXVA hardware decode */
+static char g_mf_try_dg[240]; /* per-attempt open results: hw-nv12/hw-rgb/sw-nv12/sw-rgb */
 
 /* D3D9 device manager used by the Windows built-in H.264 MFT (DXVA2).
    Created lazily; if the GPU/driver rejects it we silently fall back to software. */
@@ -11545,21 +11546,29 @@ static HRESULT mf_open_subtype(const wchar_t *wurl, REFGUID sub, BOOL proc, int 
 static HRESULT mf_try_open(const wchar_t *wurl, IMFSourceReader **prd)
 {
 	HRESULT hr;
+	int n = 0;
 	*prd = NULL;
 	g_mf_hw = 0;
+	g_mf_try_dg[0] = 0;
 	/* Hardware decode first when the user selected it (Windows built-in MFT + DXVA2).
 	   NV12 avoids the MF video processor; RGB32 is the fallback for odd drivers. */
 	if (g_hw_decode && mf_dxva_init()) {
 		hr = mf_open_subtype(wurl, &MFVideoFormat_NV12, FALSE, 1, prd);
+		n += snprintf(g_mf_try_dg + n, sizeof g_mf_try_dg - (size_t)n, "hw-nv12=0x%08lX ", (unsigned long)hr);
 		if (SUCCEEDED(hr) && *prd) { g_mf_nv12 = 1; g_mf_hw = 1; return hr; }
 		hr = mf_open_subtype(wurl, &MFVideoFormat_RGB32, TRUE, 1, prd);
+		n += snprintf(g_mf_try_dg + n, sizeof g_mf_try_dg - (size_t)n, "hw-rgb=0x%08lX ", (unsigned long)hr);
 		if (SUCCEEDED(hr) && *prd) { g_mf_nv12 = 0; g_mf_hw = 1; return hr; }
+	} else if (g_hw_decode) {
+		n += snprintf(g_mf_try_dg + n, sizeof g_mf_try_dg - (size_t)n, "dxva-init=fail ");
 	}
 	/* Software decode: disable DXVA explicitly so a missing/failed GPU path never
 	   blocks playback. */
 	hr = mf_open_subtype(wurl, &MFVideoFormat_NV12, FALSE, 0, prd);
+	n += snprintf(g_mf_try_dg + n, sizeof g_mf_try_dg - (size_t)n, "sw-nv12=0x%08lX ", (unsigned long)hr);
 	if (SUCCEEDED(hr) && *prd) { g_mf_nv12 = 1; return hr; }
 	hr = mf_open_subtype(wurl, &MFVideoFormat_RGB32, TRUE, 0, prd);
+	n += snprintf(g_mf_try_dg + n, sizeof g_mf_try_dg - (size_t)n, "sw-rgb=0x%08lX", (unsigned long)hr);
 	g_mf_nv12 = 0;
 	return hr;
 }
@@ -14328,7 +14337,8 @@ static int win_mf_play(const char *vurl, const char *aurl)
 		tmpfile_used = 1;
 		if (!g_hw_decode && ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath, NULL); }
 		hr1 = mf_try_open(wpath, &rd);
-		snprintf(dg, sizeof(dg), "local file open hr=0x%08lX", (unsigned long)hr1);
+		snprintf(dg, sizeof(dg), "local file open hr=0x%08lX [%s]", (unsigned long)hr1, g_mf_try_dg);
+		if (!rd && ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath, NULL); }
 	} else {
 		cache_file_path(g_cur_bvid, g_cur_cid, cpath, sizeof cpath);
 		{
@@ -14341,27 +14351,32 @@ static int win_mf_play(const char *vurl, const char *aurl)
 					if (!g_hw_decode && ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath, NULL); }
 					hr1 = mf_try_open(wpath, &rd);
 					if (rd) tmpfile_used = 1;   /* cached file: keep it, audio from it */
+					if (!rd && ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath, NULL); }
 				}
 			}
 			if (rd) snprintf(dg, sizeof(dg), "cache hit %s", cpath);
 			else DeleteFileA(cpath);
 		}
 	}
-	if (!rd && !g_ply_local && !g_hw_decode) {
-		/* software mode: keep using LAV/DirectShow when installed */
+	if (!rd && !g_ply_local) {
+		/* MF 硬解或软解失败时都回退 DirectShow/LAV，避免硬解模式直接卡死在播放失败 */
 		int opened = 0;
 		int drc;
+		char before[280];
+		snprintf(before, sizeof before, "%s", dg);
 		g_resume_ms = resume_ms;
 		drc = win_ds_stream_play(vurl, aurl, &opened);
 		if (opened) return drc;
 		g_resume_ms = 0;
-		snprintf(dg, sizeof(dg), "ds stream open fail: %s", g_ds_diag[0] ? g_ds_diag : "n/a");
+		snprintf(dg, sizeof(dg), "mf open hr=0x%08lX [%s] | ds stream open fail: %s", (unsigned long)hr1,
+			g_mf_try_dg, g_ds_diag[0] ? g_ds_diag : "n/a");
+		(void)before;
 	}
 
 	if (!rd) {
 		/* 2nd choice: stream through the localhost referer proxy */
 		if (px_start(vurl) == 0) {
-			snprintf(curl, sizeof(curl), "http://127.0.0.1:%d/s.m4s", g_px_port);
+			snprintf(curl, sizeof(curl), "http://127.0.0.1:%d/stream.mp4", g_px_port);
 			to_w(curl, wurl, 128);
 			if (aurl && aurl[0]) {
 				px_set_audio(aurl);
@@ -14370,7 +14385,7 @@ static int win_mf_play(const char *vurl, const char *aurl)
 			}
 			hr2 = mf_try_open(wurl, &rd);
 			hr = hr2;
-			snprintf(dg + strlen(dg), sizeof(dg) - strlen(dg), " | px http hr=0x%08lX pxerr=%d", (unsigned long)hr2, g_px_err);
+			snprintf(dg + strlen(dg), sizeof(dg) - strlen(dg), " | px http hr=0x%08lX pxerr=%d [%s]", (unsigned long)hr2, g_px_err, g_mf_try_dg);
 		} else {
 			strncat(dg, " | px start fail", sizeof(dg) - strlen(dg) - 1);
 		}
