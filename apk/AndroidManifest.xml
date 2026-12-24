@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.damnsmall.bili"
-    android:versionCode="50"
-    android:versionName="gui-50">
+    android:versionCode="51"
+    android:versionName="gui-51">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
 

@@ -705,3 +705,8 @@ APK 未改沿用 893536 B。
 [2026-12-24] gui-50 硬解播放失败修复：实测硬解播放报 MF hresult 0x80070057。① MF 本地回环代理路径由 /s.m4s 改为 /stream.mp4，避免 Win7 Media Foundation 不认 .m4s 扩展名返回 E_INVALIDARG；② 硬解/软解下 MF 无论哪一步失败都回退 DirectShow/LAV（此前硬解模式跳过 DS 回退直接报错）；③ 本地/缓存文件 MF 失败同样回退 DS；④ 失败页追加 hw-nv12/hw-rgb/sw-nv12/sw-rgb/dxva-init 逐步 HRESULT 诊断。官网体积改 945 KB。APK 未改沿用。
 EXE 944896 B MD5 a3e3b91630286daad16320cea9a2f3ef SHA256 4e022400a0c10581e63e3147e5d6bca493a3b964f962455416b0d58257a60682
 Setup 561888 B MD5 44e14a2b5ac1c4f6a5bf69748beb298f SHA256 94e1c1e35b7fe05fd5670fc6384f7817147b35956877242c1a3457cca3a40a26
+
+[2026-12-24] gui-51：版本号升级为 gui-51（避免修复版与 gui-50 同版本无法触发在线更新）。包含 gui-50 全部电视端/Windows 合规屏蔽、地区提示、Windows 蓝牙/USB HID 遥控器识别（CMCC/遥控/Remote 名称与传统 HID 键盘方向/音量键判定），以及硬解 0x80070057 修复（MF 代理改 /stream.mp4、硬解/软解 MF 失败回退 DirectShow/LAV、失败页分步诊断）。AndroidManifest versionCode=51 versionName=gui-51；安装器 OutFile the-damn-small-bili-setup-gui-51.exe，VIProductVersion 0.0.51.0。
+EXE 944896 B MD5 7f765ca59e25d9a91717296d2762c66c SHA256 87336c3df123b80e4e5cab29484c0f6a5079c09df1c0d2c6bec993a3192ed6bb
+Setup 561968 B MD5 848ff3e651e528791a686b70c7c99914 SHA256 a3e064a1230fdffd89ac344d5070582757bd18989e15f8cebf9f8cc7c47dea4f
+APK 893536 B MD5 abcd28c8c928d0b79b5709e4a1970829 SHA256 c8c258f22e9f99b37a125bcc792b2802eee1dd0a1c3d25655717c2ea9f4e765c
