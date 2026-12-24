@@ -50,6 +50,8 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "${APP_PUB}"
 !define MUI_FINISHPAGE_LINK_LOCATION "${APP_URL}"
 !define LAV_URL "https://gh-proxy.org/https://github.com/Nevcairiel/LAVFilters/releases/download/0.83/LAVFilters-0.83-Installer.exe"
 
+!define MUI_WELCOMEPAGE_TITLE "${APP_DISPLAY}"
+!define MUI_WELCOMEPAGE_TEXT "本软件未取得中国大陆互联网电视牌照（互联网电视集成 / 内容服务许可）。我们不推荐在中国大陆地区安装本软件；电视版、手机版和 Windows 版均正常安装，不按 IP 地区强制拦截。非中国大陆地区可正常安装使用，请遵守当地法律法规。$\r$\n$\r$\n继续安装即表示你已知悉以上提示。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 ; LAV prompt removed: gui-49 uses built-in Media Foundation hardware decode by default.

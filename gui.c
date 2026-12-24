@@ -15409,6 +15409,7 @@ static void draw_about_sheet(void)
 	text(32, top + 158, line, C_DIM, 1);
 	snprintf(line, sizeof line, "%s", LX("窗口标题栏也会显示当前版本号。", "The window title also shows the current version."));
 	text(32, top + 184, line, C_DIM, 1);
+	text(32, top + 208, LX("合规提示：不推荐在中国大陆地区安装。", "Notice: not recommended in mainland China."), 0xffd166, 1);
 	{
 		int bx = 32, by = top + ph - 58, bw = FBW - 64, bh = 40, w;
 		const char *bt = LX("返回设置", "Back to Settings");
