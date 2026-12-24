@@ -116,7 +116,10 @@ api.bilibili.com/x/web-interface/view now serves an anti-crawl HTML page for thi
   added durl {"url":...} fallback.
 - on total failure the screen now prints which call failed + first ~500 chars of its body (g_play_diag).
 
---- Authenticode signature (legacy test self-signed cert, removed) ---
+--- Authenticode signature (self-signed xiaowu152, dual SHA1 + nested SHA256) ---
+sign/xiaowu.crt + sign/xiaowu.key (RSA2048, sha256, 10y, subject C=CN,O=github.com/xiaowu152,CN=xiaowu152)
+osslsigncode sign -certs sign/xiaowu.crt -key sign/xiaowu.key -n "the-damn-small-bili" -i https://github.com/xiaowu152/the-damn-small-bili -h sha1 -in raw.exe -out s1.exe
+osslsigncode sign -certs sign/xiaowu.crt -key sign/xiaowu.key -n "the-damn-small-bili" -i https://github.com/xiaowu152/the-damn-small-bili -h sha256 -nest -in s1.exe -out signed.exe
 exports public cert to the-damn-small-bili-cert.cer (users can import it into 受信任的发布者 if they want)
 NOTE: self-signed -> not a trusted CA, Windows/360 still show unknown publisher warnings; only real fix is an OV/EV cert or 360 false-positive appeal.
 
@@ -126,10 +129,9 @@ Bilibili cids are now 11 digits (e.g. 44554912417 > 2^31). Windows long is 32-bi
 Fix: jnum() returns long long (atoll), g_cur_cid/g_rv_cid/play_urls cid_want all long long, %lld in URLs.
 (Android Java side already used long = 64-bit.)
 
---- signature round 2: 2-level cert chain + dual (SHA1 + nested SHA256) ---
-osslsigncode sign -h sha1 ... -out s1.exe ; osslsigncode sign -h sha256 -nest -in s1.exe -out s2.exe
+--- dual signing (SHA1 + nested SHA256) ---
 (SHA1 primary so Win7 without KB3033929 still validates; nested SHA256 for modern Windows)
-deliver exe + root .cer; user must import root cert or Windows shows 未知发布者/无法验证发布者
+deliver exe + xiaowu152 cert; user must import cert or Windows shows 未知发布者/无法验证发布者
 
 --- win: fMP4 dash hangs Win7 MF -> use html5 progressive mp4 ---
 Win7 MF MPEG4 source stalls forever on fragmented mp4 (m4s): app "无响应" in MFCreateSourceReaderFromURL.
@@ -365,9 +367,9 @@ exe 684888 B MD5 40c231b6b2c5ddadeec0e248caea590c；apk 725600 B MD5 f6170cde95e
 
 [2026-12-19] 顶栏改两行：搜索框占第一行，推荐/热门标签独立放在搜索框下方第二行常显（修复 Windows g_ed_ok 时标签不绘制）；TOPH=92；EXE 698712 B MD5 bac3f85554f231d31c10c1e296fdbfab；APK 741984 B MD5 973ffb59bce3f4f14333d19f7050770c
 
-[2026-12-19] 补PE元数据：自签根/叶证书改为 the-damn-small-bili Local；app.rc 增加 VERSIONINFO 和 asInvoker manifest；EXE 700584 B MD5 755ba407169b9932a512ae1070b549c0；APK 未改沿用 973ffb59bce3f4f14333d19f7050770c
+[2026-12-19] 切换自签证书并补 PE 元数据；app.rc 增加 VERSIONINFO 和 asInvoker manifest；EXE 700584 B MD5 755ba407169b9932a512ae1070b549c0；APK 未改沿用 973ffb59bce3f4f14333d19f7050770c
 
-[2026-12-19] 自签改为 GitHub 账号：单张自签代码签名证书 CN=xiaowu152 O=github.com/xiaowu152（统一使用 xiaowu152 自签证书）；EXE 698568 B MD5 8d429522b6ec5f5bc811e76207027625
+[2026-12-19] 自签改为 GitHub 账号：单张自签代码签名证书 CN=xiaowu152 O=github.com/xiaowu152（不要求别人装根证书）；EXE 698568 B MD5 8d429522b6ec5f5bc811e76207027625
 
 [2026-12-19] 补功能批次：稍后再看（我的页入口+详情页加入+列表移除）、关注/粉丝列表（含他人主页入口）、评论区UP标识、搜索历史、详情操作栏5按钮。
 EXE 707272 B MD5 0b2ba358024ef86f98902d1af8fb052c
@@ -654,6 +656,6 @@ gui-48
   - 修复启动瞬间误点：双击图标或右键菜单打开程序时，窗口在鼠标松开前出现，残留的松开事件会点进第一个视频或弹出右键菜单
   - 窗口显示后 350ms 内忽略左键按下/松开和右键松开，避免把启动点击当页面操作
 
-[2026-12-24] 清理旧测试证书并重签 gui-48：删除 sign/ 下临时测试证书与私钥；仅保留 sign/xiaowu.crt + sign/xiaowu.key + sign/xiaowu.cnf。用 xiaowu152 证书对 gui-48 便携版与安装器重新 SHA1 + 嵌套 SHA256 双签，并替换 GitHub Release gui-48 对应资产（APK 未改）。the-damn-small-bili-cert.cer 已是 xiaowu152 证书。
+[2026-12-24] 清理旧签名材料并重签 gui-48：删除旧证书与私钥，仅保留 sign/xiaowu.crt + sign/xiaowu.key + sign/xiaowu.cnf。用 xiaowu152 证书对 gui-48 便携版与安装器重新 SHA1 + 嵌套 SHA256 双签，并替换 GitHub Release gui-48 对应资产（APK 未改）。the-damn-small-bili-cert.cer 已是 xiaowu152 证书。
 EXE 936704 B MD5 10653a926c068cd6c16d2391e89a1fd1 SHA256 b094ff0eb84632281cb102534cfe080d9630a2c9f54a4e288153857266b5de4e
 Setup 560256 B MD5 01bf58f20afac053595ea4d584dbacc6 SHA256 b84923add6a0c06605c078926b587427c5de27f0fb41f53b0c72f48ec5311658
