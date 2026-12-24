@@ -1377,7 +1377,7 @@ static int win_hid_is_remote(HANDLE h)
 {
 	PHIDP_PREPARSED_DATA pp = NULL;
 	HIDP_CAPS caps; HIDP_BUTTON_CAPS *bc = NULL; USHORT n; ULONG i;
-	int kbd_btns = 0, kbd_ok = 1, cons_btns = 0, cons_ok = 1, arrows = 0, vol = 0;
+	int kbd_total = 0, has_alpha = 0, cons_total = 0, arrows = 0, vol = 0;
 	if (!HidD_GetPreparsedData(h, &pp)) return 0;
 	if (HidP_GetCaps(pp, &caps) != HIDP_STATUS_SUCCESS || caps.NumberInputButtonCaps == 0) { HidD_FreePreparsedData(pp); return 0; }
 	n = (USHORT)caps.NumberInputButtonCaps;
@@ -1388,31 +1388,48 @@ static int win_hid_is_remote(HANDLE h)
 			USAGE umin = bc[i].IsRange ? bc[i].Range.UsageMin : bc[i].NotRange.Usage;
 			USAGE umax = bc[i].IsRange ? bc[i].Range.UsageMax : bc[i].NotRange.Usage;
 			USAGE u;
-			for (u = umin; u <= umax && u >= umin; u++) {
-				if (bc[i].UsagePage == HID_USAGE_PAGE_KEYBOARD) {
-					if (u == 0x28 || u == 0x29 || u == 0x2A || u == 0x35 || u == 0x66) {
-						/* enter / esc / backspace / tilde / keyboard power */
-					} else if (u == 0x4F || u == 0x50 || u == 0x51 || u == 0x52) {
-						arrows++;
-					} else { kbd_ok = 0; }
-					kbd_btns++;
-				} else if (bc[i].UsagePage == HID_USAGE_PAGE_CONSUMER) {
-					if (u == 0xE9 || u == 0xEA || u == 0xE2) vol++;
-					if (u == 0xE9 || u == 0xEA || u == 0xE2 || u == 0xCD || (u >= 0xB0 && u <= 0xB4) ||
-						u == 0x183 || u == 0x221 || u == 0x223 || u == 0x226 || u == 0x6F) {
-						/* volume / media / back / home / search / brightness */
-					} else { cons_ok = 0; }
-					cons_btns++;
+			if (bc[i].UsagePage == HID_USAGE_PAGE_KEYBOARD) {
+				/* A normal keyboard declares letters/digits (0x04-0x27) and 100+ usages.
+				 * A TV/USB remote registered as a keyboard only declares navigation/enter/esc/media keys
+				 * (often a range like 0x28-0x52), with no alphanumeric block. */
+				for (u = umin; u <= umax && u >= umin; u++) {
+					if (u >= 0x04 && u <= 0x27) has_alpha = 1;
+					if (u == 0x4F || u == 0x50 || u == 0x51 || u == 0x52) arrows++;
+					kbd_total++;
+					if (kbd_total > 120) break;
+					if (u == 0xFFFF) break;
 				}
-				if (u == 0xFFFF) break;
+			} else if (bc[i].UsagePage == HID_USAGE_PAGE_CONSUMER) {
+				for (u = umin; u <= umax && u >= umin; u++) {
+					if (u == 0xE9 || u == 0xEA || u == 0xE2) vol++;
+					cons_total++;
+					if (cons_total > 64) break;
+					if (u == 0xFFFF) break;
+				}
 			}
 		}
 	}
 	free(bc);
 	HidD_FreePreparsedData(pp);
-	if (kbd_btns == 0) return 0;
-	if (kbd_btns > 16 || !kbd_ok || cons_btns > 16 || !cons_ok) return 0;
-	return (arrows >= 2 || vol >= 1) ? 1 : 0;
+	if (kbd_total == 0) return 0;
+	if (has_alpha || kbd_total > 96 || cons_total > 64) return 0;
+	/* 2+ arrow keys, or volume keys alongside navigation keys: a remote, not a presentation clicker. */
+	return (arrows >= 2 || (vol >= 1 && (arrows >= 1 || kbd_total <= 32))) ? 1 : 0;
+}
+static int win_hid_name_is_tv(HANDLE h)
+{
+	WCHAR w[256]; char u[512];
+	w[0] = 0;
+	if (HidD_GetProductString(h, w, sizeof w) && w[0]) {
+		w[255] = 0;
+		if (WideCharToMultiByte(CP_UTF8, 0, w, -1, u, (int)sizeof u, NULL, NULL) > 0 && win_name_is_tv(u)) return 1;
+	}
+	w[0] = 0;
+	if (HidD_GetManufacturerString(h, w, sizeof w) && w[0]) {
+		w[255] = 0;
+		if (WideCharToMultiByte(CP_UTF8, 0, w, -1, u, (int)sizeof u, NULL, NULL) > 0 && win_name_is_tv(u)) return 1;
+	}
+	return 0;
 }
 static void win_name_property(HDEVINFO dev, SP_DEVINFO_DATA *did, DWORD prop, char *out, size_t cap)
 {
@@ -1455,7 +1472,7 @@ static int win_detect_tv(void)
 				{
 					HANDLE h = CreateFileA(det->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 					if (h != INVALID_HANDLE_VALUE) {
-						int r = win_hid_is_remote(h);
+						int r = win_hid_name_is_tv(h) || win_hid_is_remote(h);
 						CloseHandle(h);
 						if (r) { free(det); SetupDiDestroyDeviceInfoList(dev); return 1; }
 					}
