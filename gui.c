@@ -2357,8 +2357,8 @@ static int tv_json_blocked(const char *b)
 {
 	if (!tv_mode() || !b) return 0;
 	if (jbool(b, "is_pgc", 0) || jbool(b, "is_upower_exclusive", 0) || jbool(b, "is_paid", 0)) return 1;
-	if (jnum(b, "is_pay", 0) > 0 || jnum(b, "is_charge", 0) > 0 || jnum(b, "pay", 0) > 0 || jnum(b, "season_id", 0) > 0) return 1;
-	if (strstr(b, "\"goto\":\"bangumi\"") || strstr(b, "\"goto\":\"movie\"") || strstr(b, "\"goto\":\"pgc\"") || strstr(b, "\"goto\":\"cheese\"") || strstr(b, "\"type\":\"media_bangumi\"") || strstr(b, "bangumi/play/") || strstr(b, "/cheese/")) return 1;
+	if (jnum(b, "is_pay", 0) > 0 || jnum(b, "is_charge", 0) > 0 || jnum(b, "pay", 0) > 0) return 1;
+	if (strstr(b, "\"goto\":\"bangumi\"") || strstr(b, "\"goto\":\"movie\"") || strstr(b, "\"goto\":\"pgc\"") || strstr(b, "\"goto\":\"cheese\"") || strstr(b, "\"type\":\"media_bangumi\"") || strstr(b, "\"redirect_url\":\"http")) return 1;
 	return 0;
 }
 
@@ -2966,8 +2966,8 @@ static void dt_fetch(DtInfo *d, const char *bvid)
 		const char *ro = strstr(js, "\"rights\":{");
 		int roff = ro ? (int)(ro - js) : 0;
 		if ((ro && (jnum(js, "pay", roff) > 0 || jnum(js, "arc_pay", roff) > 0 || jnum(js, "ugc_pay", roff) > 0)) ||
-		    jnum(js, "is_pay", 0) > 0 || jbool(js, "is_upower_exclusive", 0) || jnum(js, "season_id", 0) > 0 || jbool(js, "is_paid", 0) ||
-		    strstr(js, "bangumi/play/") || strstr(js, "/cheese/") || strstr(js, "\"redirect_url\":\"http"))
+		    jnum(js, "is_pay", 0) > 0 || jbool(js, "is_upower_exclusive", 0) || jbool(js, "is_paid", 0) ||
+		    strstr(js, "\"redirect_url\":\"http"))
 			d->paid = 1;
 	}
 	free(js);
