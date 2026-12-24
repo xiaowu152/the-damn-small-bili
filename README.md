@@ -43,7 +43,7 @@
 - `the-damn-small-bili-win.exe`：Windows 便携版单文件
 - `the-damn-small-bili.apk`：Android 版
 
-Windows 版签名证书是作者自签（签名者 `xiaowu152`），首次运行系统可能提示“无法验证发布者”，确认来源后选择运行即可。
+Windows 版签名证书是作者自签（签名者 `xiaowu152`），首次运行系统可能提示“无法验证发布者”，确认来源后选择运行即可。仓库根目录的 `the-damn-small-bili-cert.cer` 即这张 `xiaowu152` 自签证书，可手动导入“受信任的发布者”。
 
 ## 构建
 
