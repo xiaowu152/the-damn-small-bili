@@ -1350,6 +1350,18 @@ static int bak_poll(int ms)
 }
 #endif
 
+/* TV mode is detected at runtime on Android (UI_MODE_TYPE_TELEVISION or leanback without touch);
+ * on desktop it is always off. TV mode hides bangumi/PGC, paid videos/courses and paid zones. */
+static int g_tv_mode;
+static char g_tv_notice[160];
+static double g_tv_notice_t;
+static int tv_mode(void) { return g_tv_mode; }
+static void tv_block_notice(void)
+{
+	snprintf(g_tv_notice, sizeof g_tv_notice, "%s", LX("电视端已禁用番剧与付费内容", "Anime and paid content are disabled on TV"));
+	g_tv_notice_t = nowsec();
+}
+
 /* ---------------- surface (always 32bpp bgra in memory) ---------------- */
 static inline void px(int x, int y, unsigned long c)
 {
@@ -1864,7 +1876,7 @@ static unsigned char *win_http_post(const char *url, const char *body, const cha
 /* jni bridge: Java side (BiliActivity.httpGet) does HttpURLConnection */
 static JavaVM *g_vm;
 static jobject g_act;
-static jmethodID g_m_http, g_m_post, g_m_play, g_m_playlive, g_m_stop, g_m_size, g_m_set, g_m_playlocal, g_m_filesdir, g_m_input;
+static jmethodID g_m_http, g_m_post, g_m_play, g_m_playlive, g_m_stop, g_m_size, g_m_set, g_m_playlocal, g_m_filesdir, g_m_input, g_m_istv;
 
 static int rv_pgc_mode;
 static long long rv_pgc_ep, rv_pgc_cid;
@@ -2330,6 +2342,26 @@ static long long jnum(const char *doc, const char *key, int from)
 	return atoll(p);
 }
 
+static int jbool(const char *doc, const char *key, int from)
+{
+	char pat[64]; const char *p = doc + from;
+	snprintf(pat, sizeof(pat), "\"%s\":", key);
+	if ((p = strstr(p, pat)) == NULL) return 0;
+	p += strlen(pat);
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	return !strncmp(p, "true", 4);
+}
+
+/* TV mode: never expose bangumi/PGC, paid videos/courses or charging-exclusive items. */
+static int tv_json_blocked(const char *b)
+{
+	if (!tv_mode() || !b) return 0;
+	if (jbool(b, "is_pgc", 0) || jbool(b, "is_upower_exclusive", 0) || jbool(b, "is_paid", 0)) return 1;
+	if (jnum(b, "is_pay", 0) > 0 || jnum(b, "is_charge", 0) > 0 || jnum(b, "pay", 0) > 0 || jnum(b, "season_id", 0) > 0) return 1;
+	if (strstr(b, "\"goto\":\"bangumi\"") || strstr(b, "\"goto\":\"movie\"") || strstr(b, "\"goto\":\"pgc\"") || strstr(b, "\"goto\":\"cheese\"") || strstr(b, "\"type\":\"media_bangumi\"") || strstr(b, "bangumi/play/") || strstr(b, "/cheese/")) return 1;
+	return 0;
+}
+
 /* wbi */
 static const int MIX[64] = { 46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52 };
 
@@ -2539,6 +2571,7 @@ static void list_item_add(const char *json, int a, int b)
 	if (!buf) return;
 	memcpy(buf, json + a, (size_t)n);
 	buf[n] = 0;
+	if (tv_json_blocked(buf)) { free(buf); return; }
 	{
 		char *bv = jstr(buf, "bvid", 0), *ti = jstr(buf, "title", 0), *pi = jstr(buf, "pic", 0);
 		char *ow = NULL, *du = jstr(buf, "duration", 0);
@@ -2805,7 +2838,7 @@ typedef struct {
 	long long aid, cid, view, danmaku, reply, like, coin, fav, share, pubdate, duration;
 	char title[220], owner[64], desc[800], pic[220];
 	unsigned char *cover;
-	int loaded;
+	int loaded, paid;
 	long long owner_mid;
 } DtInfo;
 typedef struct { long long cid; char bvid[16]; char part[80]; long long dur; } DtPage;
@@ -2929,6 +2962,14 @@ static void dt_fetch(DtInfo *d, const char *bvid)
 		d->fav = jnum(js, "favorite", off);
 		d->share = jnum(js, "share", off);
 	}
+	if (tv_mode()) {
+		const char *ro = strstr(js, "\"rights\":{");
+		int roff = ro ? (int)(ro - js) : 0;
+		if ((ro && (jnum(js, "pay", roff) > 0 || jnum(js, "arc_pay", roff) > 0 || jnum(js, "ugc_pay", roff) > 0)) ||
+		    jnum(js, "is_pay", 0) > 0 || jbool(js, "is_upower_exclusive", 0) || jnum(js, "season_id", 0) > 0 || jbool(js, "is_paid", 0) ||
+		    strstr(js, "bangumi/play/") || strstr(js, "/cheese/") || strstr(js, "\"redirect_url\":\"http"))
+			d->paid = 1;
+	}
 	free(js);
 	if (d->pic[0]) d->cover = img_bgra(d->pic, FBW, 270);
 	d->loaded = 1;
@@ -2953,6 +2994,7 @@ static DWORD WINAPI dt_thread(LPVOID a)
 
 static void detail_open(Item *it)
 {
+	if (tv_mode() && it->is_pgc) { tv_block_notice(); return; }
 	g_dt_gen++;
 	if (g_dt.cover) { free(g_dt.cover); g_dt.cover = NULL; }
 	if (g_dt_tmp.cover) { free(g_dt_tmp.cover); g_dt_tmp.cover = NULL; }
@@ -2963,7 +3005,7 @@ static void detail_open(Item *it)
 	snprintf(g_dt.owner, sizeof g_dt.owner, "%s", it->owner);
 	snprintf(g_dt.pic, sizeof g_dt.pic, "%s", it->pic);
 	g_dt_item = *it;
-	history_add(it->bvid, it->title, it->owner, it->pic);
+	if (!tv_mode()) history_add(it->bvid, it->title, it->owner, it->pic);
 	g_dt_stage = 0;
 	g_dt_msg[0] = 0;
 	g_play_cid = 0;
@@ -2986,6 +3028,7 @@ static void detail_open(Item *it)
 		dt_fetch(&g_dt, bv);
 	}
 	g_dt_stage = g_dt.loaded ? 3 : 4;
+	if (tv_mode() && g_dt.loaded && !g_dt.paid) history_add(it->bvid, it->title, it->owner, it->pic);
 #endif
 }
 
@@ -3573,6 +3616,15 @@ static void draw_detail(void)
 	fill(0, 0, 56, 44, C_CARD);
 	text(18, 14, "<", C_FG, 2);
 	text(68, 14, LX("视频详情", "Video detail"), C_FG, 1);
+	if (tv_mode() && !loading && d->paid) {
+		fill(0, 44, FBW, FBH - 44, C_BG);
+		text_wrap(20, FBH / 2 - 64, FBW - 40, LX("电视端已禁用番剧与付费内容", "Anime and paid content are disabled on TV"), 0xffd166, 2, 3);
+		{
+			const char *s2 = LX("点击左上角返回", "Tap back to return");
+			text((FBW - text_w(s2, 1)) / 2, FBH / 2 + 20, s2, C_DIM, 1);
+		}
+		return;
+	}
 #ifndef PLAT_ANDROID
 	if (!loading && d->loaded && d->cover) {
 		const char *sv = LX("存图", "Save");
@@ -7750,6 +7802,7 @@ static char *parse_play_json(char *play, char **aurl_out)
 
 static char *pgc_play_urls(long long ep_id, const char *bvid, long long cid, char **aurl_out)
 {
+	if (tv_mode()) return NULL;
 	char url[1024], *play, *v;
 	int qs[3], i;
 	if (aurl_out) *aurl_out = NULL;
@@ -8093,12 +8146,13 @@ static void draw_header(void)
 			else snprintf(st, sizeof(st), "%s  %s", page_title, fmt);
 		}
 		if (home) {
-			const char *lb[7]; int ti; int act[7];
+			const char *lb[7]; int ti; int act[7]; int nt = 7;
 			lb[0] = LX("推荐", "For you"); lb[1] = LX("热门", "Hot"); lb[2] = LX("排行", "Rank");
 			lb[3] = LX("直播", "Live"); lb[4] = LX("分区", "Zones"); lb[5] = LX("番剧", "Anime"); lb[6] = LX("专栏", "Articles");
 			act[0] = (g_page_mode == 2); act[1] = (g_page_mode == 0); act[2] = (g_page_mode == 5);
 			act[3] = (g_page_mode == 3 || g_page_mode == 4); act[4] = 0; act[5] = 0; act[6] = 0;
-			for (ti = 0; ti < 7; ti++) {
+			if (tv_mode()) { lb[5] = LX("专栏", "Articles"); nt = 6; }
+			for (ti = 0; ti < nt; ti++) {
 				int tx = 6 + ti * 44;
 				fill(tx, 46, 40, 34, act[ti] ? C_ACC : C_CARD);
 				text(tx + (40 - text_w(lb[ti], 1)) / 2, 55, lb[ti], act[ti] ? 0xffffff : C_FG, 1);
@@ -8505,6 +8559,23 @@ static const RegEnt g_regs[] = {
 };
 #define NREG ((int)(sizeof g_regs / sizeof g_regs[0]))
 
+static int reg_allowed(int i)
+{
+	if (!tv_mode()) return 1;
+	if (i < 0 || i >= NREG) return 0;
+	return !(g_regs[i].rid == 181 || g_regs[i].rid == 177 || g_regs[i].rid == 23);
+}
+static int reg_at(int vi)
+{
+	int i, n = 0;
+	for (i = 0; i < NREG; i++) {
+		if (!reg_allowed(i)) continue;
+		if (n == vi) return i;
+		n++;
+	}
+	return -1;
+}
+
 static void reg_open(void)
 {
 	state = ST_REGION;
@@ -8516,6 +8587,7 @@ static void reg_open(void)
 static void do_region(int rid, const char *name)
 {
 	char url[260], *d;
+	if (tv_mode() && (rid == 181 || rid == 177 || rid == 23)) { tv_block_notice(); return; }
 	scroll_y = 0;
 	g_page_mode = 8; g_page_no = 1; g_no_more = 1; g_loading_more = 0;
 	show_loading("loading zone...");
@@ -8602,6 +8674,7 @@ static int pgc_list_load(const char *json)
 
 static void pgc_open_home(void)
 {
+	if (tv_mode()) { tv_block_notice(); return; }
 	state = ST_PGC_HOME;
 #ifdef PLAT_ANDROID
 	g_dirty = 1;
@@ -8611,6 +8684,7 @@ static void pgc_open_home(void)
 static void do_pgc_list(int stype, const char *name)
 {
 	char url[320], *d;
+	if (tv_mode()) { tv_block_notice(); return; }
 	scroll_y = 0;
 	g_page_mode = 9; g_page_no = 1; g_no_more = 1; g_loading_more = 0; g_pgc_type = stype;
 	show_loading("loading pgc...");
@@ -8645,6 +8719,7 @@ static void pgc_parse_ep(const char *ob)
 static void pgc_open_season(long long sid)
 {
 	char url[220], *js = NULL, *buf = NULL, *rp, *t;
+	if (tv_mode()) { tv_block_notice(); return; }
 	const char *st, *en;
 	g_pgc_sid = sid;
 	g_pgc_title[0] = 0; g_pgc_desc[0] = 0; g_pgc_msg[0] = 0;
@@ -8703,6 +8778,7 @@ static void play_pgc_ep(int i)
 {
 	Item it;
 	PgcEp *pe;
+	if (tv_mode()) { tv_block_notice(); return; }
 	if (i < 0 || i >= g_pep_n) return;
 	pe = &g_peps[i];
 	memset(&it, 0, sizeof it);
@@ -9034,6 +9110,7 @@ static void live_item_add(const char *buf)
 	Item *it;
 	int k;
 	if (rid <= 0) return;
+	if (tv_mode() && (jnum(buf, "is_paid", 0) > 0 || jnum(buf, "pay", 0) > 0 || jbool(buf, "is_paid", 0) || jbool(buf, "pay", 0))) return;
 	for (k = 0; k < nitems; k++) if (items[k].roomid == rid) return;
 	if (nitems >= MAXI) return;
 	ti = jstr(buf, "title", 0);
@@ -14379,6 +14456,12 @@ static void play_cached(int i)
 static int play_item(Item *it)
 {
 	char *vurl, *aurl = NULL, cmd[4096]; FILE *vp; unsigned int fc = 0;
+	if (tv_mode()) {
+		if (it->is_pgc || g_dt.paid || !g_dt.loaded || !it->bvid[0] || strcmp(it->bvid, g_dt.bvid)) {
+			tv_block_notice();
+			return -1;
+		}
+	}
 	double t0, t1; unsigned char *frame; size_t fsz;
 
 	fprintf(stderr, "play %s\n", it->bvid);
@@ -15517,9 +15600,17 @@ static void draw_region(void)
 	text(68, 14, LX("分区浏览", "Browse zones"), C_FG, 1);
 	text(16, 50, LX("选择一个分区，查看该分区的排行榜", "Pick a zone to open its ranking"), C_DIM, 1);
 	for (i = 0; i < NREG; i++) {
-		int row = i / cols, col = i % cols;
-		int x = mx + col * (w + gap), y = y0 + row * (h + gap);
-		const char *lb = LX(g_regs[i].zh, g_regs[i].en);
+		int row, col;
+		int x, y;
+		const char *lb;
+		if (!reg_allowed(i)) continue;
+		{
+			int vi = 0, j;
+			for (j = 0; j < i; j++) if (reg_allowed(j)) vi++;
+			row = vi / cols; col = vi % cols;
+		}
+		x = mx + col * (w + gap); y = y0 + row * (h + gap);
+		lb = LX(g_regs[i].zh, g_regs[i].en);
 		fill(x, y, w, h, C_CARD);
 		fill(x, y, 4, h, C_ACC);
 		text(x + (w - text_w(lb, 1)) / 2, y + 25, lb, C_FG, 1);
@@ -15585,6 +15676,13 @@ static void render(void)
 #ifdef PLAT_WIN
 	if (g_dl_sheet) draw_dl_sheet();
 #endif
+	if (g_tv_notice[0] && nowsec() - g_tv_notice_t < 3.2) {
+		int tw = text_w(g_tv_notice, 1);
+		int bx = (FBW - tw) / 2 - 10, by = FBH - 132;
+		if (bx < 6) bx = 6;
+		fill(bx, by, tw + 20, 34, 0x000000);
+		text((FBW - tw) / 2, by + 8, g_tv_notice, 0xffd166, 1);
+	}
 }
 
 static int hit_list(int sx, int sy)
@@ -15810,8 +15908,12 @@ static void tap(int sx, int sy)
 				if (sx >= 94 && sx < 134) { do_ranking(); return; }
 				if (sx >= 138 && sx < 178) { do_live_list(); return; }
 				if (sx >= 182 && sx < 222) { reg_open(); return; }
-				if (sx >= 226 && sx < 266) { pgc_open_home(); return; }
-				if (sx >= 270 && sx < 310) { art_open_list(); return; }
+				if (tv_mode()) {
+					if (sx >= 226 && sx < 266) { art_open_list(); return; }
+				} else {
+					if (sx >= 226 && sx < 266) { pgc_open_home(); return; }
+					if (sx >= 270 && sx < 310) { art_open_list(); return; }
+				}
 			}
 			if (sy < 44 && sx < 46) {
 				if (g_page_mode == 7) { state = ST_DETAIL; return; }
@@ -15866,8 +15968,8 @@ static void tap(int sx, int sy)
 			int cols = 3, gap = 8, mx = 12, w = (FBW - 2 * mx - 2 * gap) / cols, h = 66, y0 = 70;
 			int col = (sx - mx) / (w + gap), row = (sy - y0) / (h + gap);
 			int rx = (sx - mx) % (w + gap), ry = (sy - y0) % (h + gap);
-			int idx = row * cols + col;
-			if (col >= 0 && col < cols && rx < w && ry < h && idx >= 0 && idx < NREG) do_region(g_regs[idx].rid, LX(g_regs[idx].zh, g_regs[idx].en));
+			int idx = row * cols + col, ri;
+			if (col >= 0 && col < cols && rx < w && ry < h && idx >= 0 && (ri = reg_at(idx)) >= 0) do_region(g_regs[ri].rid, LX(g_regs[ri].zh, g_regs[ri].en));
 		}
 		return;
 	}
@@ -15906,6 +16008,7 @@ static void tap(int sx, int sy)
 		return;
 	}
 	if (state == ST_DETAIL) {
+		if (tv_mode() && g_dt.paid) { if (sy < 44 && sx < 60) state = ST_LIST; return; }
 		if (sy < 44 && sx < 60) { if (g_dt_from_user) { g_dt_from_user = 0; state = ST_USER; } else state = ST_LIST; return; }
 #ifndef PLAT_ANDROID
 		if (sy >= 6 && sy < 40 && sx >= FBW - 172 && sx < FBW - 108 && g_dt.loaded && g_dt.cover) { cover_save(); return; }
@@ -16588,7 +16691,12 @@ void android_main(struct android_app *app)
 	g_m_set = (*env)->GetMethodID(env, cls, "showSettings", "()V");
 	g_m_filesdir = (*env)->GetMethodID(env, cls, "filesDirPath", "()Ljava/lang/String;");
 	g_m_input = (*env)->GetMethodID(env, cls, "showInputDialog", "(Ljava/lang/String;)V");
+	g_m_istv = (*env)->GetMethodID(env, cls, "isTelevision", "()Z");
 	if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+	if (g_m_istv) {
+		g_tv_mode = (*env)->CallBooleanMethod(env, g_act, g_m_istv) ? 1 : 0;
+		if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); g_tv_mode = 0; }
+	}
 
 	if (font_load_embedded() != 0) return;
 	set_surface((unsigned char *)calloc((size_t)480 * 800 * 4, 1), 480, 800);

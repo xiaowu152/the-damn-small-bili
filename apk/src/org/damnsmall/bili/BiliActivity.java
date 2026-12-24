@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit;
 
 import android.app.NativeActivity;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.content.SharedPreferences;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
@@ -470,6 +472,20 @@ public class BiliActivity extends NativeActivity {
             i++;
         }
         return b.toString();
+    }
+
+    public boolean isTelevision() {
+        try {
+            Configuration c = getResources().getConfiguration();
+            if ((c.uiMode & Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION) return true;
+            PackageManager pm = getPackageManager();
+            boolean leanback = pm.hasSystemFeature("android.software.leanback");
+            boolean touch = pm.hasSystemFeature("android.hardware.touchscreen");
+            boolean telephony = pm.hasSystemFeature("android.hardware.telephony");
+            return (leanback && !touch) || (!touch && !telephony);
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     public String filesDirPath() {

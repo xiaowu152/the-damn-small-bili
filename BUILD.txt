@@ -666,3 +666,8 @@ Setup 560256 B MD5 01bf58f20afac053595ea4d584dbacc6 SHA256 b84923add6a0c06605c07
 EXE 938240 B MD5 d51e47bb60533a4c486bba6fc1d1ec76 SHA256 2ffaf641c58ed1db8e96fcfaec0a66af655c9b5dfb10c59f26e3733f8f76e7f8
 Setup 559088 B MD5 71f51690656b60bf3420b0dc0a3adc15 SHA256 c418044926fce528ffd9fd69058491b94b3e44d0dd1b8221c0e542c3da3d601c
 APK 889440 B MD5 f9f4d7ac74666423ed29c72e0126e934 SHA256 35c02bfe3f2835aaa0be549ccd0b3911f3efe07b20ebecd4c1c2b0d41b5fed01
+
+[2026-12-24] gui-50 重新覆盖：电视模式（Android UI_MODE_TYPE_TELEVISION，或 leanback 且无触摸，或既无触摸也无通话能力）新增内容屏蔽：首页隐藏「番剧」入口，分区隐藏影视/纪录片/电影；列表与搜索过滤番剧、影视、付费/课堂、充电专属、大会员付费条目；详情页检测 rights.pay/arc_pay/ugc_pay、is_upower_exclusive、season_id、bangumi/cheese 链接并显示「电视端已禁用番剧与付费内容」，禁止播放；手机模式保持不变。Windows 便携版同步重编双签。
+EXE 938752 B MD5 5dfc8cb28d61c5b1dff80527b3aaa0b1 SHA256 8de750d37368b4e61449795674537d9972528ee730c80be5d988288967bb8911
+Setup 559504 B MD5 a0cd97a44893728ceb6fbd2faab6485d SHA256 f33d9fbeeef0a5812e0bad8b4d5db5bb4cb02cc6b382106bd976b7e96cb7263e
+APK 893536 B MD5 f5136a6b3ca61c6fd3d1c30ac61f2c74 SHA256 c3a3819c4505d10f34d8958f42c379a73567bd9dc3eecc288fe3c6ddc99545e3
