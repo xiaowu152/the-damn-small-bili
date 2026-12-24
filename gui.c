@@ -1355,10 +1355,18 @@ static int bak_poll(int ms)
 static int g_tv_mode;
 static char g_tv_notice[160];
 static double g_tv_notice_t;
-static int tv_mode(void) { return g_tv_mode; }
+static int tv_mode(void)
+{
+#ifdef PLAT_WIN
+	/* Windows 无法可靠区分显示器与电视/Windows TV 盒子，默认按电视合规模式处理 */
+	return 1;
+#else
+	return g_tv_mode;
+#endif
+}
 static void tv_block_notice(void)
 {
-	snprintf(g_tv_notice, sizeof g_tv_notice, "%s", LX("电视端已禁用番剧与付费内容", "Anime and paid content are disabled on TV"));
+	snprintf(g_tv_notice, sizeof g_tv_notice, "%s", LX("已禁用番剧与付费内容", "Anime and paid content are disabled"));
 	g_tv_notice_t = nowsec();
 }
 
@@ -3005,7 +3013,7 @@ static void detail_open(Item *it)
 	snprintf(g_dt.owner, sizeof g_dt.owner, "%s", it->owner);
 	snprintf(g_dt.pic, sizeof g_dt.pic, "%s", it->pic);
 	g_dt_item = *it;
-	if (!tv_mode()) history_add(it->bvid, it->title, it->owner, it->pic);
+	history_add(it->bvid, it->title, it->owner, it->pic);
 	g_dt_stage = 0;
 	g_dt_msg[0] = 0;
 	g_play_cid = 0;
@@ -3028,7 +3036,6 @@ static void detail_open(Item *it)
 		dt_fetch(&g_dt, bv);
 	}
 	g_dt_stage = g_dt.loaded ? 3 : 4;
-	if (tv_mode() && g_dt.loaded && !g_dt.paid) history_add(it->bvid, it->title, it->owner, it->pic);
 #endif
 }
 
@@ -3618,7 +3625,7 @@ static void draw_detail(void)
 	text(68, 14, LX("视频详情", "Video detail"), C_FG, 1);
 	if (tv_mode() && !loading && d->paid) {
 		fill(0, 44, FBW, FBH - 44, C_BG);
-		text_wrap(20, FBH / 2 - 64, FBW - 40, LX("电视端已禁用番剧与付费内容", "Anime and paid content are disabled on TV"), 0xffd166, 2, 3);
+		text_wrap(20, FBH / 2 - 64, FBW - 40, LX("已禁用番剧与付费内容", "Anime and paid content are disabled"), 0xffd166, 2, 3);
 		{
 			const char *s2 = LX("点击左上角返回", "Tap back to return");
 			text((FBW - text_w(s2, 1)) / 2, FBH / 2 + 20, s2, C_DIM, 1);
