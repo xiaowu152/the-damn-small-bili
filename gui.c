@@ -20,9 +20,9 @@
 #include "i18n.h"
 #include "i18n_lx.h"
 #include "i18n_zh.h"
-#define APP_VER "gui-48"
-#define APP_VER_W L"gui-48"
-#define APP_DATE "2026-12-20"
+#define APP_VER "gui-49"
+#define APP_VER_W L"gui-49"
+#define APP_DATE "2026-12-24"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,6 +53,8 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <d3d9.h>
+#include <dxva2api.h>
 #include <wintrust.h>
 #include <softpub.h>
 #include <wincrypt.h>
@@ -267,6 +269,7 @@ static double spd_max(void);
 static volatile int g_spd_redraw;
 static int g_volume = 100;                  /* 0..100 */
 static int g_dm_show = 1;                   /* danmaku on/off */
+static int g_hw_decode = 1;                 /* 1 = MF DXVA hardware decode, 0 = software decode */
 static int g_home_hot;                     /* 0 start on recommend, 1 start on hot */
 static int g_ply_local;                     /* currently playing a cached local file */
 static long long g_resume_ms;               /* pending resume position for next Windows playback start */
@@ -10969,6 +10972,47 @@ static int verify_open_ie(void)
 }
 
 static int g_mf_nv12;   /* current MF reader delivers NV12 straight from decoder */
+static int g_mf_hw;     /* current MF reader was opened with DXVA hardware decode */
+
+/* D3D9 device manager used by the Windows built-in H.264 MFT (DXVA2).
+   Created lazily; if the GPU/driver rejects it we silently fall back to software. */
+static IDirect3DDeviceManager9 *g_mf_dxm;
+static IDirect3DDevice9 *g_mf_d3d;
+static UINT g_mf_dxva_token;
+static int g_mf_dxva_tried, g_mf_dxva_ok;
+
+static int mf_dxva_init(void)
+{
+	IDirect3D9 *d3d;
+	D3DPRESENT_PARAMETERS pp;
+	HRESULT hr;
+	DWORD flags = D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED | D3DCREATE_FPU_PRESERVE;
+	if (g_mf_dxva_tried) return g_mf_dxva_ok;
+	g_mf_dxva_tried = 1;
+	d3d = Direct3DCreate9(D3D_SDK_VERSION);
+	if (!d3d) return 0;
+	ZeroMemory(&pp, sizeof pp);
+	pp.Windowed = TRUE;
+	pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+	pp.hDeviceWindow = GetDesktopWindow();
+	pp.BackBufferWidth = 16;
+	pp.BackBufferHeight = 16;
+	pp.BackBufferFormat = D3DFMT_UNKNOWN;
+	hr = d3d->lpVtbl->CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, GetDesktopWindow(), flags, &pp, &g_mf_d3d);
+	d3d->lpVtbl->Release(d3d);
+	if (FAILED(hr) || !g_mf_d3d) { g_mf_d3d = NULL; return 0; }
+	hr = DXVA2CreateDirect3DDeviceManager9(&g_mf_dxva_token, &g_mf_dxm);
+	if (FAILED(hr) || !g_mf_dxm) {
+		g_mf_d3d->lpVtbl->Release(g_mf_d3d); g_mf_d3d = NULL; g_mf_dxm = NULL; return 0;
+	}
+	hr = g_mf_dxm->lpVtbl->ResetDevice(g_mf_dxm, g_mf_d3d, g_mf_dxva_token);
+	if (FAILED(hr)) {
+		g_mf_dxm->lpVtbl->Release(g_mf_dxm); g_mf_dxm = NULL;
+		g_mf_d3d->lpVtbl->Release(g_mf_d3d); g_mf_d3d = NULL; return 0;
+	}
+	g_mf_dxva_ok = 1;
+	return 1;
+}
 static void mf_geom(IMFSourceReader *rd, int *w, int *h, int *stride)
 {
 	IMFMediaType *cur = NULL;
@@ -11211,14 +11255,22 @@ static int win_dl_file(const char *url, const char *path, int show)
 	return (total > 1024 && !g_dl_err) ? 0 : -1;
 }
 
-static HRESULT mf_open_subtype(const wchar_t *wurl, REFGUID sub, BOOL proc, IMFSourceReader **prd)
+static HRESULT mf_open_subtype(const wchar_t *wurl, REFGUID sub, BOOL proc, int hw, IMFSourceReader **prd)
 {
 	IMFAttributes *at = NULL;
 	IMFMediaType *mt = NULL;
 	HRESULT hr;
 	*prd = NULL;
-	hr = MFCreateAttributes(&at, 1);
+	hr = MFCreateAttributes(&at, 4);
 	if (SUCCEEDED(hr) && proc) hr = at->lpVtbl->SetUINT32(at, &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+	if (SUCCEEDED(hr)) {
+		if (hw && mf_dxva_init()) {
+			at->lpVtbl->SetUINT32(at, &MF_SOURCE_READER_DISABLE_DXVA, FALSE);
+			at->lpVtbl->SetUnknown(at, &MF_SOURCE_READER_D3D_MANAGER, (IUnknown *)g_mf_dxm);
+		} else {
+			at->lpVtbl->SetUINT32(at, &MF_SOURCE_READER_DISABLE_DXVA, TRUE);
+		}
+	}
 	if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromURL(wurl, at, prd);
 	if (at) at->lpVtbl->Release(at);
 	if (FAILED(hr) || !*prd) return FAILED(hr) ? hr : (HRESULT)0x80004005L;
@@ -11236,11 +11288,20 @@ static HRESULT mf_try_open(const wchar_t *wurl, IMFSourceReader **prd)
 {
 	HRESULT hr;
 	*prd = NULL;
-	/* 1st choice: native NV12 straight from the decoder, converted+scaled by us in one pass.
-	   2nd choice: MF video processor RGB32 (slower, previous behaviour). */
-	hr = mf_open_subtype(wurl, &MFVideoFormat_NV12, FALSE, prd);
+	g_mf_hw = 0;
+	/* Hardware decode first when the user selected it (Windows built-in MFT + DXVA2).
+	   NV12 avoids the MF video processor; RGB32 is the fallback for odd drivers. */
+	if (g_hw_decode && mf_dxva_init()) {
+		hr = mf_open_subtype(wurl, &MFVideoFormat_NV12, FALSE, 1, prd);
+		if (SUCCEEDED(hr) && *prd) { g_mf_nv12 = 1; g_mf_hw = 1; return hr; }
+		hr = mf_open_subtype(wurl, &MFVideoFormat_RGB32, TRUE, 1, prd);
+		if (SUCCEEDED(hr) && *prd) { g_mf_nv12 = 0; g_mf_hw = 1; return hr; }
+	}
+	/* Software decode: disable DXVA explicitly so a missing/failed GPU path never
+	   blocks playback. */
+	hr = mf_open_subtype(wurl, &MFVideoFormat_NV12, FALSE, 0, prd);
 	if (SUCCEEDED(hr) && *prd) { g_mf_nv12 = 1; return hr; }
-	hr = mf_open_subtype(wurl, &MFVideoFormat_RGB32, TRUE, prd);
+	hr = mf_open_subtype(wurl, &MFVideoFormat_RGB32, TRUE, 0, prd);
 	g_mf_nv12 = 0;
 	return hr;
 }
@@ -14007,7 +14068,7 @@ static int win_mf_play(const char *vurl, const char *aurl)
 		g_ply_local = 1;
 		MultiByteToWideChar(CP_ACP, 0, vurl + 5, -1, wpath, MAX_PATH + 32);
 		tmpfile_used = 1;
-		if (ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath, NULL); }
+		if (!g_hw_decode && ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath, NULL); }
 		hr1 = mf_try_open(wpath, &rd);
 		snprintf(dg, sizeof(dg), "local file open hr=0x%08lX", (unsigned long)hr1);
 	} else {
@@ -14019,7 +14080,7 @@ static int win_mf_play(const char *vurl, const char *aurl)
 				CloseHandle(hf);
 				if (sz > 50000) {
 					MultiByteToWideChar(CP_ACP, 0, cpath, -1, wpath, MAX_PATH + 32);
-					if (ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath, NULL); }
+					if (!g_hw_decode && ds_open(wpath) == 0) { g_resume_ms = resume_ms; return win_ds_play(wpath, NULL); }
 					hr1 = mf_try_open(wpath, &rd);
 					if (rd) tmpfile_used = 1;   /* cached file: keep it, audio from it */
 				}
@@ -14028,9 +14089,8 @@ static int win_mf_play(const char *vurl, const char *aurl)
 			else DeleteFileA(cpath);
 		}
 	}
-	if (!rd && !g_ply_local) {
-		/* stream the video straight through the loopback relay + LAV/DirectShow:
-		   no full-file download, no disk cache growth. */
+	if (!rd && !g_ply_local && !g_hw_decode) {
+		/* software mode: keep using LAV/DirectShow when installed */
 		int opened = 0;
 		int drc;
 		g_resume_ms = resume_ms;
@@ -15108,7 +15168,7 @@ static void lang_save(int v)
 	const char *h = getenv("HOME");
 	if (h && *h) { snprintf(p, sizeof(p), "%s/.dmsbili.lang", h); f = fopen(p, "w"); }
 #endif
-	if (f) { fprintf(f, "%d %d %d %d %d %d\n", v, g_spd_unlock, g_home_hot, g_dm_show, g_dl_qn, g_dl_conc); fclose(f); }
+	if (f) { fprintf(f, "%d %d %d %d %d %d %d\n", v, g_spd_unlock, g_home_hot, g_dm_show, g_dl_qn, g_dl_conc, g_hw_decode); fclose(f); }
 }
 
 static int lang_load(void)
@@ -15123,7 +15183,7 @@ static int lang_load(void)
 	if (h && *h) { snprintf(p, sizeof(p), "%s/.dmsbili.lang", h); f = fopen(p, "r"); }
 #endif
 	if (f) {
-		int u = 0, hh = 0, dm = 1, dq = 64, dc = 2;
+		int u = 0, hh = 0, dm = 1, dq = 64, dc = 2, hw = 1;
 		if (fscanf(f, "%d", &v) != 1) v = -1;
 		if (fscanf(f, "%d", &u) == 1) g_spd_unlock = u ? 1 : 0;
 		if (fscanf(f, "%d", &hh) == 1) g_home_hot = hh ? 1 : 0;
@@ -15136,6 +15196,7 @@ static int lang_load(void)
 			if (dc != 1 && dc != 2 && dc != 4) dc = 2;
 			g_dl_conc = dc;
 		}
+		if (fscanf(f, "%d", &hw) == 1) g_hw_decode = hw ? 1 : 0;
 		fclose(f);
 	}
 	if (v < 0 || v > 5) v = -1;
@@ -15147,7 +15208,7 @@ static void open_lang_sheet(int with_close) { g_lang_sheet = 1; g_lang_close = w
 /* compact settings grid that always fits a 16:9 window (old vertical sheet overflowed and hid the Close button) */
 static void sheet_metrics(int *top, int *ph)
 {
-	int h = 48 + 3 * 46 + 6 + 3 * 46 + 6 + 40 + 14;
+	int h = 48 + 3 * 46 + 6 + 4 * 46 + 6 + 40 + 14;
 	if (h > FBH - 12) h = FBH - 12;
 	if (h < 80) h = 80;
 	*ph = h;
@@ -15178,7 +15239,7 @@ static void sheet_opt_rect(int i, int top, int *x, int *y, int *w, int *h)
 
 static void sheet_bottom_rect(int right, int top, int *x, int *y, int *w, int *h)
 {
-	int y0 = top + 46 + 3 * 46 + 6 + 3 * 46 + 6;
+	int y0 = top + 46 + 3 * 46 + 6 + 4 * 46 + 6;
 	if (!right) { sheet_cell(0, 0, 2, y0, x, y, w, h); return; }
 	if (!g_lang_close) { *x = 0; *y = 0; *w = 0; *h = 0; return; }
 	sheet_cell(0, 1, 2, y0, x, y, w, h);
@@ -15240,7 +15301,7 @@ static void draw_lang_sheet(void)
 		text(x + (w - tw) / 2, y + 12, LANG_NAMES[i], on ? C_ACC : C_FG, 1);
 	}
 	{
-		const char *labels[6];
+		const char *labels[7];
 		char lb4[64], lb5[64];
 		labels[0] = g_spd_unlock ? LX("200x倍速：开", "200x speed: ON") : LX("200x倍速：关（限2x）", "200x speed: OFF (2x max)");
 		labels[1] = g_home_hot ? LX("启动页：热门", "Start page: Hot") : LX("启动页：推荐", "Start page: For you");
@@ -15250,8 +15311,9 @@ static void draw_lang_sheet(void)
 		labels[4] = lb4;
 		snprintf(lb5, sizeof lb5, LX("默认下载清晰度：%s", "Default download quality: %s"), qn_label(g_dl_qn));
 		labels[5] = lb5;
-		for (i = 0; i < 6; i++) {
-			int x, y, w, h, on = (i == 0) ? g_spd_unlock : (i == 1) ? g_home_hot : (i == 2) ? g_dm_show : (i == 4) ? (g_dl_conc > 1) : 0, tw;
+		labels[6] = g_hw_decode ? LX("视频解码：硬解", "Video decode: Hardware") : LX("视频解码：软解", "Video decode: Software");
+		for (i = 0; i < 7; i++) {
+			int x, y, w, h, on = (i == 0) ? g_spd_unlock : (i == 1) ? g_home_hot : (i == 2) ? g_dm_show : (i == 4) ? (g_dl_conc > 1) : (i == 6) ? g_hw_decode : 0, tw;
 			sheet_opt_rect(i, top, &x, &y, &w, &h);
 			fill(x, y, w, h, on ? 0x14232b : C_CARD);
 			fill(x, y, 3, h, on ? C_ACC : C_SEL);
@@ -15290,7 +15352,7 @@ static int lang_sheet_tap(int sx, int sy)
 			return 1;
 		}
 	}
-	for (i = 0; i < 6; i++) {
+	for (i = 0; i < 7; i++) {
 		int x, y, w, h;
 		sheet_opt_rect(i, top, &x, &y, &w, &h);
 		if (sx >= x && sx < x + w && sy >= y && sy < y + h) {
@@ -15314,6 +15376,9 @@ static int lang_sheet_tap(int sx, int sy)
 				dl_kick();
 			} else if (i == 5) {
 				g_dl_qn = next_play_qn(g_dl_qn);
+				lang_save(g_lang);
+			} else if (i == 6) {
+				g_hw_decode = !g_hw_decode;
 				lang_save(g_lang);
 			}
 			return 1;

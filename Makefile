@@ -9,9 +9,9 @@ WINDRES ?= i686-w64-mingw32-windres
 OBJCOPY ?= i686-w64-mingw32-objcopy
 
 SELF_VERIFY ?= 1
-ZLIB_DIR ?= /tmp/zlib-win
-ZLIB_CFLAGS ?= -I$(ZLIB_DIR)
-ZLIB_LIBS ?= $(ZLIB_DIR)/libz.a
+ZLIB_DIR ?= /usr/i686-w64-mingw32
+ZLIB_CFLAGS ?= -I$(ZLIB_DIR)/include
+ZLIB_LIBS ?= $(ZLIB_DIR)/lib/libz.a
 
 ifeq ($(SELF_VERIFY),1)
   VERIFY_FLAGS := -DBILI_SELF_VERIFY=1
@@ -24,7 +24,7 @@ endif
 WIN_CFLAGS := -std=gnu99 -O2 -DBILI_EMBED_FONT -mwindows -static -s $(VERIFY_FLAGS) $(ZLIB_CFLAGS)
 WIN_LIBS := $(ZLIB_LIBS) -lgdi32 -luser32 -lwininet -lwinhttp -lws2_32 -lmfplat -lmfreadwrite -lmfuuid \
 	-lole32 -loleaut32 -lshlwapi -luuid -ladvapi32 -lshell32 -lwinmm -lstrmiids -ldxguid -lmsacm32 \
-	-lwintrust -lcrypt32 -lm
+	-lwintrust -lcrypt32 -ld3d9 -ldxva2 -lm
 
 BUILD_DIR := build
 

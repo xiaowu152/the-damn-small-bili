@@ -7,7 +7,7 @@ Unicode true
 
 !define APP_NAME "the-damn-small-bili"
 !define APP_DISPLAY "the-damn-small-bili（该死的小哔哩）"
-!define APP_VER "gui-48"
+!define APP_VER "gui-49"
 !define APP_EXE "the-damn-small-bili-win.exe"
 !define APP_PUB "xiaowu152"
 !define APP_URL "https://github.com/xiaowu152/the-damn-small-bili"
@@ -18,7 +18,7 @@ Var LAVCheckState
 Var DidInstall
 
 Name "${APP_DISPLAY}"
-OutFile "the-damn-small-bili-setup-gui-48.exe"
+OutFile "the-damn-small-bili-setup-gui-49.exe"
 InstallDir "$PROGRAMFILES\the-damn-small-bili"
 InstallDirRegKey HKLM "Software\${APP_NAME}" "InstallDir"
 RequestExecutionLevel admin
@@ -27,7 +27,7 @@ SetCompressor /SOLID lzma
 Icon "app.ico"
 UninstallIcon "app.ico"
 
-VIProductVersion "0.0.48.0"
+VIProductVersion "0.0.49.0"
 VIAddVersionKey /LANG=2052 "ProductName" "${APP_DISPLAY}"
 VIAddVersionKey /LANG=2052 "FileDescription" "${APP_DISPLAY} 安装程序"
 VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VER}"
@@ -52,7 +52,7 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "${APP_PUB}"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
-Page custom lavPage lavPageLeave
+; LAV prompt removed: gui-49 uses built-in Media Foundation hardware decode by default.
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
