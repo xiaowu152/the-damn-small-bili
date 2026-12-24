@@ -14464,10 +14464,18 @@ static int play_item(Item *it)
 {
 	char *vurl, *aurl = NULL, cmd[4096]; FILE *vp; unsigned int fc = 0;
 	if (tv_mode()) {
-		if (it->is_pgc || g_dt.paid || !g_dt.loaded || !it->bvid[0] || strcmp(it->bvid, g_dt.bvid)) {
-			tv_block_notice();
-			return -1;
+		int ok = 0;
+		if (it->is_pgc || !it->bvid[0]) { tv_block_notice(); return -1; }
+		if (g_dt.loaded && !strcmp(it->bvid, g_dt.bvid)) ok = !g_dt.paid;
+		else {
+			DtInfo tmp; char bv[24];
+			memset(&tmp, 0, sizeof tmp);
+			snprintf(bv, sizeof bv, "%s", it->bvid);
+			dt_fetch(&tmp, bv);
+			ok = tmp.loaded && !tmp.paid;
+			if (tmp.cover) free(tmp.cover);
 		}
+		if (!ok) { tv_block_notice(); return -1; }
 	}
 	double t0, t1; unsigned char *frame; size_t fsz;
 
