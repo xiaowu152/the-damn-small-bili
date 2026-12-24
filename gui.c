@@ -59,6 +59,8 @@
 #include <softpub.h>
 #include <wincrypt.h>
 #include <conio.h>
+#include <setupapi.h>
+#include <hidsdi.h>
 #include <zlib.h>
 #define POPEN _popen
 #define PCLOSE _pclose
@@ -1350,16 +1352,126 @@ static int bak_poll(int ms)
 }
 #endif
 
-/* TV mode is detected at runtime on Android (UI_MODE_TYPE_TELEVISION or leanback without touch);
- * on desktop it is always off. TV mode hides bangumi/PGC, paid videos/courses and paid zones. */
+/* TV mode is detected at runtime:
+ * Android: UI_MODE_TYPE_TELEVISION, leanback without touch, or no touchscreen/telephony.
+ * Windows: scan Bluetooth and HID devices; treat as TV when a device name looks like a TV/CMCC
+ * remote, or a HID keyboard is reduced to arrow/enter/esc/volume/media keys (a remote control).
+ * TV mode hides bangumi/PGC, paid videos/courses and paid zones. */
 static int g_tv_mode;
 static char g_tv_notice[160];
 static double g_tv_notice_t;
+#ifdef PLAT_WIN
+static int win_name_is_tv(const char *utf8)
+{
+	char lo[256]; int i, n = 0;
+	static const char *keys[] = { "cmcc", "遥控", "remote", "tv box", "android tv", "air mouse", "飞鼠",
+		"电视盒", "机顶盒", "智慧屏", "蓝牙键盘遥控", "ble remote", "voice remote", "smart remote", NULL };
+	if (!utf8) return 0;
+	for (i = 0; utf8[i] && n < (int)sizeof lo - 1; i++) lo[n++] = (char)tolower((unsigned char)utf8[i]);
+	lo[n] = 0;
+	if (strstr(lo, "remote desktop") || strstr(lo, "remote display") || strstr(lo, "remote audio")) return 0;
+	for (i = 0; keys[i]; i++) if (strstr(lo, keys[i])) return 1;
+	return 0;
+}
+static int win_hid_is_remote(HANDLE h)
+{
+	PHIDP_PREPARSED_DATA pp = NULL;
+	HIDP_CAPS caps; HIDP_BUTTON_CAPS *bc = NULL; USHORT n; ULONG i;
+	int kbd_btns = 0, kbd_ok = 1, cons_btns = 0, cons_ok = 1, arrows = 0, vol = 0;
+	if (!HidD_GetPreparsedData(h, &pp)) return 0;
+	if (HidP_GetCaps(pp, &caps) != HIDP_STATUS_SUCCESS || caps.NumberInputButtonCaps == 0) { HidD_FreePreparsedData(pp); return 0; }
+	n = (USHORT)caps.NumberInputButtonCaps;
+	bc = (HIDP_BUTTON_CAPS *)calloc(n, sizeof *bc);
+	if (!bc) { HidD_FreePreparsedData(pp); return 0; }
+	if (HidP_GetButtonCaps(HidP_Input, bc, &n, pp) == HIDP_STATUS_SUCCESS) {
+		for (i = 0; i < n; i++) {
+			USAGE umin = bc[i].IsRange ? bc[i].Range.UsageMin : bc[i].NotRange.Usage;
+			USAGE umax = bc[i].IsRange ? bc[i].Range.UsageMax : bc[i].NotRange.Usage;
+			USAGE u;
+			for (u = umin; u <= umax && u >= umin; u++) {
+				if (bc[i].UsagePage == HID_USAGE_PAGE_KEYBOARD) {
+					if (u == 0x28 || u == 0x29 || u == 0x2A || u == 0x35 || u == 0x66) {
+						/* enter / esc / backspace / tilde / keyboard power */
+					} else if (u == 0x4F || u == 0x50 || u == 0x51 || u == 0x52) {
+						arrows++;
+					} else { kbd_ok = 0; }
+					kbd_btns++;
+				} else if (bc[i].UsagePage == HID_USAGE_PAGE_CONSUMER) {
+					if (u == 0xE9 || u == 0xEA || u == 0xE2) vol++;
+					if (u == 0xE9 || u == 0xEA || u == 0xE2 || u == 0xCD || (u >= 0xB0 && u <= 0xB4) ||
+						u == 0x183 || u == 0x221 || u == 0x223 || u == 0x226 || u == 0x6F) {
+						/* volume / media / back / home / search / brightness */
+					} else { cons_ok = 0; }
+					cons_btns++;
+				}
+				if (u == 0xFFFF) break;
+			}
+		}
+	}
+	free(bc);
+	HidD_FreePreparsedData(pp);
+	if (kbd_btns == 0) return 0;
+	if (kbd_btns > 16 || !kbd_ok || cons_btns > 16 || !cons_ok) return 0;
+	return (arrows >= 2 || vol >= 1) ? 1 : 0;
+}
+static void win_name_property(HDEVINFO dev, SP_DEVINFO_DATA *did, DWORD prop, char *out, size_t cap)
+{
+	WCHAR w[512]; DWORD typ = 0, cb = 0; out[0] = 0;
+	if (!SetupDiGetDeviceRegistryPropertyW(dev, did, prop, &typ, (PBYTE)w, sizeof w - 2, &cb)) return;
+	w[511] = 0;
+	if (WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL) <= 0) out[0] = 0;
+}
+static int win_detect_tv(void)
+{
+	static const GUID hid_guid = { 0x4d1e55b2, 0xf16f, 0x11cf, { 0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30 } };
+	static const GUID bth_guid = { 0xe0cbf06c, 0xcd8b, 0x4647, { 0xbb, 0x8a, 0x26, 0x3b, 0x43, 0xf0, 0xf9, 0x74 } };
+	HDEVINFO dev; SP_DEVINFO_DATA did; DWORD i; char name[512], desc[512];
+	dev = SetupDiGetClassDevsA(&bth_guid, NULL, NULL, DIGCF_PRESENT);
+	if (dev != INVALID_HANDLE_VALUE) {
+		did.cbSize = sizeof did;
+		for (i = 0; SetupDiEnumDeviceInfo(dev, i, &did); i++) {
+			win_name_property(dev, &did, SPDRP_FRIENDLYNAME, name, sizeof name);
+			win_name_property(dev, &did, SPDRP_DEVICEDESC, desc, sizeof desc);
+			if (win_name_is_tv(name) || win_name_is_tv(desc)) { SetupDiDestroyDeviceInfoList(dev); return 1; }
+		}
+		SetupDiDestroyDeviceInfoList(dev);
+	}
+	dev = SetupDiGetClassDevsA(&hid_guid, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+	if (dev != INVALID_HANDLE_VALUE) {
+		SP_DEVICE_INTERFACE_DATA ifd; SP_DEVICE_INTERFACE_DETAIL_DATA_A *det = NULL; DWORD need = 0, k;
+		for (k = 0; ; k++) {
+			ifd.cbSize = sizeof ifd;
+			if (!SetupDiEnumDeviceInterfaces(dev, NULL, &hid_guid, k, &ifd)) break;
+			did.cbSize = sizeof did;
+			SetupDiGetDeviceInterfaceDetailA(dev, &ifd, NULL, 0, &need, &did);
+			if (!need) continue;
+			det = (SP_DEVICE_INTERFACE_DETAIL_DATA_A *)malloc(need);
+			if (!det) break;
+			det->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A);
+			if (SetupDiGetDeviceInterfaceDetailA(dev, &ifd, det, need, &need, &did)) {
+				win_name_property(dev, &did, SPDRP_FRIENDLYNAME, name, sizeof name);
+				win_name_property(dev, &did, SPDRP_DEVICEDESC, desc, sizeof desc);
+				if (win_name_is_tv(name) || win_name_is_tv(desc)) { free(det); SetupDiDestroyDeviceInfoList(dev); return 1; }
+				{
+					HANDLE h = CreateFileA(det->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+					if (h != INVALID_HANDLE_VALUE) {
+						int r = win_hid_is_remote(h);
+						CloseHandle(h);
+						if (r) { free(det); SetupDiDestroyDeviceInfoList(dev); return 1; }
+					}
+				}
+			}
+			free(det); det = NULL;
+		}
+		SetupDiDestroyDeviceInfoList(dev);
+	}
+	return 0;
+}
+#endif
 static int tv_mode(void)
 {
 #ifdef PLAT_WIN
-	/* Windows 无法可靠区分显示器与电视/Windows TV 盒子，默认按电视合规模式处理 */
-	return 1;
+	return g_tv_mode;
 #else
 	return g_tv_mode;
 #endif
@@ -16449,6 +16561,7 @@ int main(int argc, char **argv)
 	SetUnhandledExceptionFilter(bili_crash_filter);
 	ffmpeg_locate();
 	{ WSADATA wd; WSAStartup(MAKEWORD(2, 2), &wd); MFStartup(MF_VERSION, MFSTARTUP_LITE); }
+	g_tv_mode = win_detect_tv();
 #endif
 	dl_init();
 	cache_sweep_auto();

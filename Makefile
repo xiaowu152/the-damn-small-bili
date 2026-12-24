@@ -24,7 +24,7 @@ endif
 WIN_CFLAGS := -std=gnu99 -O2 -DBILI_EMBED_FONT -mwindows -static -s $(VERIFY_FLAGS) $(ZLIB_CFLAGS)
 WIN_LIBS := $(ZLIB_LIBS) -lgdi32 -luser32 -lwininet -lwinhttp -lws2_32 -lmfplat -lmfreadwrite -lmfuuid \
 	-lole32 -loleaut32 -lshlwapi -luuid -ladvapi32 -lshell32 -lwinmm -lstrmiids -ldxguid -lmsacm32 \
-	-lwintrust -lcrypt32 -ld3d9 -ldxva2 -lm
+	-lwintrust -lcrypt32 -ld3d9 -ldxva2 -lsetupapi -lhid -lm
 
 BUILD_DIR := build
 
